@@ -27,15 +27,19 @@ fn catalog_is_offline_with_closed_stdin_and_no_credentials() {
     assert_eq!(value["ok"],true); assert_eq!(value["command"],"tools.list"); assert!(value["error"].is_null());
     let tools = value["data"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(),3);
-    for operation in ["jira.issue.get","jira.issue.transitions","jira.issue.transition"] { assert!(names.contains(&operation)); }
+    for operation in ["jira.issue.get","jira.issue.transitions","jira.issue.transition",
+        "bitbucket.pr.get","bitbucket.pr.comments","bitbucket.pr.create","bitbucket.pr.reply"] {
+        assert!(names.contains(&operation));
+    }
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert!(!tool["usage"].as_str().unwrap().is_empty());
-        if tool["name"] == "jira.issue.transition" {
+        if ["jira.issue.transition", "bitbucket.pr.create", "bitbucket.pr.reply"].contains(&tool["name"].as_str().unwrap()) {
             assert_eq!(tool["effect"],"write"); assert_eq!(tool["requires_execute"],true);
-            let description = tool["description"].as_str().unwrap().to_ascii_lowercase();
-            assert!(description.contains("fieldless")); assert!(description.contains("screenless"));
+            if tool["name"] == "jira.issue.transition" {
+                let description = tool["description"].as_str().unwrap().to_ascii_lowercase();
+                assert!(description.contains("fieldless")); assert!(description.contains("screenless"));
+            }
         } else { assert_eq!(tool["effect"],"read"); assert_eq!(tool["requires_execute"],false); }
     }
 }
@@ -45,7 +49,7 @@ fn malformed_commands_return_json_without_echoing_submitted_values() {
     for args in [
         vec!["private-command-marker"],
         vec!["confluence","page","get","private-command-marker"],
-        vec!["bitbucket","pull-request","get","private-command-marker"],
+        vec!["bitbucket","pr","get","private-command-marker"],
         vec!["jira","issue","get","TEST-1","--private-command-marker"],
         vec!["jira","issue","transition","TEST-1","--transition-id","private-command-marker"],
         vec!["jira","issue","get"],
@@ -82,6 +86,10 @@ fn invalid_arguments_are_redacted_even_with_synthetic_configuration() {
         vec!["jira","issue","get","TEST-1","--fields","summary,,private-marker"],
         vec!["jira","issue","transition","TEST-1","--transition-id","private-marker","--expect-status-id","10","--to-status-id","30"],
         vec!["jira","issue","transition","TEST-1","--transition-id","20","--expect-status-id","10","--to-status-id","10","--execute"],
+        vec!["bitbucket","pr","get","workspace","repo","0"],
+        vec!["bitbucket","pr","get","private-marker/repo","repo","42"],
+        vec!["bitbucket","pr","create","workspace","repo","--source","same","--destination","same","--title","private-marker","--execute"],
+        vec!["bitbucket","pr","reply","workspace","repo","42","--parent-id","0","--content","private-marker","--execute"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_atl"))
             .args(&args).env_clear().env("ATLASSIAN_SITE","https://example.atlassian.net")
@@ -116,7 +124,7 @@ fn explicit_help_explains_preview_execution_and_credential_environment() {
     let output = invoke(&["--help"]); assert!(output.status.success()); assert!(output.stderr.is_empty());
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("jira")); assert!(help.contains("tools"));
-    assert!(!help.contains("confluence")); assert!(!help.contains("bitbucket"));
+    assert!(!help.contains("confluence")); assert!(help.contains("bitbucket"));
 }
 
 #[test]
@@ -304,4 +312,82 @@ fn human_discovery_and_help_explain_the_default_machine_contract() {
     let output = invoke(&["--human", "--version"]);
     assert!(output.status.success());
     assert!(String::from_utf8(output.stdout).unwrap().starts_with("atl "));
+}
+
+#[test]
+fn bitbucket_input_conflicts_bounds_and_missing_content_fail_before_authentication() {
+    let prefix = ["bitbucket","pr","reply","workspace","repo","42","--parent-id","7"];
+    for suffix in [
+        vec![],
+        vec!["--content","private-marker","--content-file","private-path"],
+        vec!["--content"," \n"],
+    ] {
+        let mut args = prefix.to_vec();
+        args.extend(suffix);
+        let output = invoke(&args);
+        assert_eq!(output.status.code(), Some(2));
+        let value = json_output(&output);
+        assert_eq!(value["error"]["code"], "invalid_arguments");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private-marker"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private-path"));
+    }
+    for args in [
+        vec!["bitbucket","pr","comments","workspace","repo","42","--page","0"],
+        vec!["bitbucket","pr","comments","workspace","repo","42","--pagelen","101"],
+        vec!["bitbucket","pr","get","workspace","repo","-1"],
+        vec!["bitbucket","pr","create","workspace","repo","--source","feature","--destination","main","--title","Example","--description","private-marker","--description-file","private-path"],
+    ] {
+        let output = invoke(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(json_output(&output)["error"]["code"], "invalid_arguments");
+    }
+}
+
+#[test]
+fn bitbucket_missing_credentials_use_operation_specific_json_and_human_errors() {
+    for tail in [
+        vec!["get","workspace","repo","42"],
+        vec!["comments","workspace","repo","42"],
+        vec!["create","workspace","repo","--source","feature","--destination","main","--title","Example"],
+        vec!["reply","workspace","repo","42","--parent-id","7","--content","Example reply"],
+    ] {
+        let mut args = vec!["bitbucket","pr"];
+        args.extend(tail);
+        let output = invoke(&args);
+        assert_eq!(output.status.code(), Some(2));
+        let value = json_output(&output);
+        assert!(value["command"].as_str().unwrap().starts_with("bitbucket.pr."));
+        assert_eq!(value["error"]["code"], "configuration");
+        args.insert(0, "--human");
+        let output = invoke(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8(output.stdout).unwrap().starts_with("Error [configuration]"));
+    }
+}
+
+#[test]
+fn bitbucket_descriptions_match_the_command_parser_and_document_write_recovery() {
+    use clap::CommandFactory;
+    let root = atlassian_cli::cli::Cli::command();
+    let pr = root.find_subcommand("bitbucket").unwrap().find_subcommand("pr").unwrap();
+    for name in ["get","comments","create","reply"] {
+        let data = json_output(&invoke(&["tools","describe",&format!("bitbucket.pr.{name}")]))["data"].clone();
+        assert_eq!(data["configuration"]["site"]["required"], false);
+        assert_eq!(data["configuration"]["site"]["ignored"], true);
+        assert!(data["transport"]["tenant_discovery"].is_null());
+        let described: std::collections::BTreeSet<_> = data["parameters"].as_array().unwrap().iter()
+            .map(|parameter| parameter["name"].as_str().unwrap().trim_start_matches("--").to_ascii_lowercase().replace('_', "-")).collect();
+        let command = pr.find_subcommand(name).unwrap();
+        let parsed: std::collections::BTreeSet<_> = command.get_arguments()
+            .filter(|argument| !["site","email","human","help","version"].contains(&argument.get_id().as_str()))
+            .map(|argument| argument.get_long().unwrap_or(argument.get_id().as_str()).replace('_', "-")).collect();
+        assert_eq!(described, parsed, "{name}");
+        if ["create", "reply"].contains(&name) {
+            assert_eq!(data["semantics"]["execute"]["maximum_posts"], 1);
+            assert_eq!(data["semantics"]["execute"]["verification_gets_without_usable_201_id"], 0);
+            assert_eq!(data["semantics"]["execute"]["automatic_retry"], false);
+            assert_eq!(data["semantics"]["execute"]["success_http_status"], 201);
+            assert!(data["semantics"]["recovery"].as_str().unwrap().contains("no search or automatic resend"));
+        }
+    }
 }

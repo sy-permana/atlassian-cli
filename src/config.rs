@@ -38,6 +38,37 @@ pub struct Config {
     pub token: String,
 }
 
+pub struct Account {
+    pub email: String,
+    pub token: String,
+}
+
+impl Account {
+    /// Resolve shared account credentials without requiring a Jira site.
+    pub fn resolve(email: Option<String>, env: &Environment) -> Result<Self, Failure> {
+        let saved = load_if_needed((email.is_none() && env.email.is_none()) || env.token.is_none(), env)?;
+        let email = setting(email, &env.email, saved.email.as_deref())?;
+        let token = setting(None, &env.token, saved.token.as_deref())?;
+        validate_account(&email, &token)?;
+        Ok(Self { email, token })
+    }
+}
+
+fn load_if_needed(needed: bool, env: &Environment) -> Result<crate::credentials::Saved, Failure> {
+    if needed {
+        crate::credentials::load(env.credentials_path()?.as_deref())
+    } else {
+        Ok(crate::credentials::Saved::default())
+    }
+}
+
+fn validate_account(email: &str, token: &str) -> Result<(), Failure> {
+    if [email, token].into_iter().any(|value| value.trim().is_empty() || value.chars().any(char::is_control)) {
+        return Err(configuration());
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn resolve(
         site: Option<String>,
@@ -46,11 +77,7 @@ impl Config {
     ) -> Result<Self, Failure> {
         let needs_saved = (site.is_none() && env.site.is_none())
             || (email.is_none() && env.email.is_none()) || env.token.is_none();
-        let saved = if needs_saved {
-            crate::credentials::load(env.credentials_path()?.as_deref())?
-        } else {
-            crate::credentials::Saved::default()
-        };
+        let saved = load_if_needed(needs_saved, env)?;
         Self::from_values(
             setting(site, &env.site, saved.site.as_deref())?,
             setting(email, &env.email, saved.email.as_deref())?,
@@ -59,15 +86,13 @@ impl Config {
     }
 
     pub(crate) fn from_values(site: String, email: String, token: String) -> Result<Self, Failure> {
-        if [&email, &token].iter().any(|value| value.trim().is_empty() || value.chars().any(char::is_control)) {
-            return Err(configuration());
-        }
+        validate_account(&email, &token)?;
         Ok(Self { site: validate_site(&site)?, email, token })
     }
 }
 
 fn configuration() -> Failure {
-    Failure::new("configuration", "Missing or invalid credentials. Run atl auth login, or supply valid ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN overrides.", 2)
+    Failure::new("configuration", "Missing or invalid credentials. Run atl auth login, or supply ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN. Jira also requires ATLASSIAN_SITE.", 2)
 }
 
 fn setting(explicit: Option<String>, fallback: &Option<OsString>, saved: Option<&str>) -> Result<String, Failure> {
@@ -269,6 +294,44 @@ mod tests {
             assert!(validate_status_ids(invalid, "10", "30").is_err());
             assert!(validate_status_ids("20", invalid, "30").is_err());
             assert!(validate_status_ids("20", "10", invalid).is_err());
+        }
+    }
+    #[test]
+    fn bitbucket_account_does_not_require_or_validate_a_jira_site() {
+        let mut env = environment();
+        env.site = None;
+        let account = Account::resolve(None, &env).unwrap_or_else(|_| panic!("valid account rejected"));
+        assert_eq!(account.email, "robot@example.com");
+        env.site = Some("not-a-jira-site".into());
+        env.config_dir = Some(PathBuf::from("invalid-relative-directory"));
+        env.email = Some("".into());
+        let account = Account::resolve(Some("override@example.com".into()), &env)
+            .unwrap_or_else(|_| panic!("complete overrides should not read saved storage"));
+        assert_eq!(account.email, "override@example.com");
+        assert_eq!(account.token, "synthetic-token");
+    }
+
+    #[test]
+    fn bitbucket_account_uses_saved_settings_and_rejects_invalid_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("private").join("credentials.env");
+        let config = Config::resolve(None, None, &environment()).unwrap_or_else(|_| panic!("valid config rejected"));
+        crate::credentials::save(&path, &config).unwrap_or_else(|_| panic!("save failed"));
+        let mut env = Environment { config_dir: Some(path.parent().unwrap().into()), ..Environment::default() };
+        let account = Account::resolve(None, &env).unwrap_or_else(|_| panic!("saved account rejected"));
+        assert_eq!(account.email, config.email);
+        assert_eq!(account.token, config.token);
+        for invalid in ["", " ", "secret\nmarker"] {
+            env.token = Some(invalid.into());
+            let error = Account::resolve(None, &env).err().expect("invalid override accepted");
+            assert_eq!(error.code, "configuration");
+            assert!(!error.message.contains("marker"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            env.token = Some(OsString::from_vec(vec![0xff]));
+            assert!(Account::resolve(None, &env).is_err());
         }
     }
 }
