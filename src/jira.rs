@@ -1,4 +1,12 @@
-use crate::{cli::IssueCommand, config::{self, Config}, http::Transport, output::{Failure, Outcome}};
+pub mod cli;
+pub mod discovery;
+mod automation;
+#[cfg(test)]
+mod tests;
+
+pub use automation::{Prepared, prepare, dispatch};
+use crate::{config::Config, http::Transport, output::{Failure, Outcome}};
+use cli::IssueCommand;
 use serde::Serialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -12,17 +20,7 @@ fn precondition() -> Failure {
 }
 
 pub fn validate(command: &IssueCommand) -> Result<(), Failure> {
-    match command {
-        IssueCommand::Get { issue, fields } => {
-            config::validate_issue(issue)?;
-            config::validate_fields(fields)
-        }
-        IssueCommand::Transitions { issue } => config::validate_issue(issue),
-        IssueCommand::Transition { issue, transition_id, expect_status_id, to_status_id, .. } => {
-            config::validate_issue(issue)?;
-            config::validate_status_ids(transition_id, expect_status_id, to_status_id)
-        }
-    }
+    automation::prepare_issue(command).map(|_| ())
 }
 
 fn endpoint(base: &Url, issue: &str, transitions: bool) -> Url {
@@ -71,23 +69,7 @@ fn status(value: &Value) -> Result<Status, Failure> {
 }
 
 pub fn run(command: &IssueCommand, config: Config, transport: Transport) -> Outcome {
-    let name = match command {
-        IssueCommand::Get { .. } => "jira.issue.get",
-        IssueCommand::Transitions { .. } => "jira.issue.transitions",
-        IssueCommand::Transition { .. } => "jira.issue.transition",
-    };
-    let result = (|| {
-        validate(command)?;
-        let base = transport.discover(&config)?;
-        match command {
-            IssueCommand::Get { issue, fields } => issue_get(&transport, &config, &base, issue, fields).map(|v| Outcome::success(name, v)),
-            IssueCommand::Transitions { issue } => transitions_get(&transport, &config, &base, issue).map(|v| Outcome::success(name, v)),
-            IssueCommand::Transition { issue, transition_id, expect_status_id, to_status_id, execute } => {
-                transition(&transport, &config, &base, issue, transition_id, expect_status_id, to_status_id, *execute)
-            }
-        }
-    })();
-    result.unwrap_or_else(|e| Outcome::failure(Some(name), e, None))
+    automation::run_legacy(command, config, transport)
 }
 
 #[allow(clippy::too_many_arguments)]

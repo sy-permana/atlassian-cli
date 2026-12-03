@@ -1,4 +1,4 @@
-use crate::{cli::{Cli, IssueCommand}, config::{Config, Environment}, http::Transport, jira, output::Outcome};
+use crate::{cli::Cli, jira::cli::IssueCommand, config::{Config, Environment}, http::Transport, jira, output::Outcome};
 use clap::Parser;
 use mockito::{Matcher, Mock, Server, ServerGuard};
 use serde_json::{json, Value};

@@ -61,51 +61,28 @@ const TOOLS: [Tool; 7] = [
 ];
 
 pub fn catalog() -> Value {
-    json!({"tools":TOOLS,"describe_usage":"atl tools describe <OPERATION>"})
+    let mut tools: Vec<Value> = TOOLS.iter()
+        .map(|tool| serde_json::to_value(tool).expect("static tool metadata is serializable")).collect();
+    tools.extend(crate::jira::discovery::catalog());
+    tools.extend(crate::bitbucket::discovery::catalog());
+    tools.extend(crate::confluence::discovery::catalog());
+    json!({"tools":tools,"describe_usage":"atl tools describe <OPERATION>"})
 }
 
 pub fn describe(name: &str) -> Option<Value> {
-    let tool = TOOLS.iter().find(|tool| tool.name == name)?;
+    let tool = match TOOLS.iter().find(|tool| tool.name == name) {
+        Some(tool) => tool,
+        None => {
+            let mut data = crate::jira::discovery::describe(name)
+                .or_else(|| crate::bitbucket::discovery::describe(name))
+                .or_else(|| crate::confluence::discovery::describe(name))?;
+            common(&mut data, name.starts_with("bitbucket."));
+            return Some(data);
+        }
+    };
     let mut data = serde_json::to_value(tool).expect("static tool metadata is serializable");
     let bitbucket = matches!(tool.kind, Kind::PrGet | Kind::PrComments | Kind::PrCreate | Kind::PrReply);
-    data["configuration"] = json!({
-        "site": {
-            "environment":"ATLASSIAN_SITE", "flag":"--site", "required":!bitbucket, "ignored":bitbucket,
-            "rule":if bitbucket { "Not used by Bitbucket; requests go only to https://api.bitbucket.org/2.0." } else { "HTTPS origin with a nonempty subdomain of atlassian.net; no userinfo, nondefault port, query, fragment, or path except /. Trailing slash is normalized." }
-        },
-        "email":{"environment":"ATLASSIAN_EMAIL","flag":"--email","required":true},
-        "token":{"environment":"ATLASSIAN_API_TOKEN","required":true,"environment_only":false,"saved_key":"ATLASSIAN_API_TOKEN"},
-        "saved_credentials":{
-            "setup_command":"atl auth login","inspect_command":"atl auth status",
-            "file":"credentials.env in the platform user configuration directory's atl subdirectory",
-            "directory_override":"ATL_CONFIG_DIR (absolute path)",
-            "format":"Literal KEY=value lines for ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN; no shell expansion or execution, quotes are literal.",
-            "security":"Plaintext token; Unix directory 0700 and file 0600. Symlink directories/files and group/other permissions are rejected. No automatic repository .env loading.",
-            "remote_verified":false
-        },
-        "precedence":"Per setting: explicit site/email flags, then environment, then saved credentials. An explicitly blank or invalid override fails rather than falling back. Saved file is read only if a setting is missing from flags/environment; malformed or insecure saved files fail closed. Missing, blank, control-containing or non-UTF-8 credentials fail before network access.",
-        "offline_tools_require_credentials":false
-    });
-    data["transport"] = json!({
-        "https_only":true,"timeout_seconds_per_request":10,
-        "follow_redirects":false,"automatic_retries":false,
-        "tenant_discovery":if bitbucket { None } else { Some("Unauthenticated GET to the configured site's /_edge/tenant_info, once per Jira invocation; requires HTTP 200 and a UUID cloudId.") },
-        "authentication":if bitbucket { "HTTP Basic with Atlassian account email and API token on individual requests to https://api.bitbucket.org only. No response URLs are followed." } else { "HTTP Basic on individual requests to https://api.atlassian.com only. No response URLs are followed." }
-    });
-    data["exit_codes"] = json!({
-        "0":{"meaning":"Successful read, preview, observed target-state noop, or verified write.","code":null},
-        "2":{"meaning":"Invalid arguments, configuration, or failed precondition; no write attempted.","codes":["invalid_arguments","configuration","precondition_failed"]},
-        "3":{"meaning":"HTTP, transport, or invalid response failure before a write attempt.","codes":["http_error","transport_error","invalid_response"]},
-        "4":{"meaning":"Write attempted but combined POST/readback success was not verified. Inspect observations; do not automatically retry.","code":"write_not_verified","automatic_retry":false}
-    });
-    data["output"] = json!({
-        "format":"By default, exactly one JSON object and newline on stdout; no routine stderr. --human selects readable text without changing behavior or exit codes, including when piped. Explicit help/version are plain text; auth login prompts use the terminal.",
-        "human":{"flag":"--human","global":true,"default":false,"stable_machine_contract":false,"automatic_tty_detection":false,"terminal_controls_escaped":true},
-        "envelope":{"ok":"boolean","command":"string | null","data":"operation data | null","error":{"code":"string","message":"string","http_status":"integer | null"}},
-        "error_nullable":true,
-        "failure_data":"Null before useful operation data exists. Failed attempted writes retain their full outcome.",
-        "privacy":"Requested successful data and write previews can contain private content. Errors do not echo inputs, secrets, or raw provider error bodies."
-    });
+    common(&mut data, bitbucket);
     let mut parameters = Vec::new();
     if !bitbucket {
         parameters.push(json!({
@@ -277,4 +254,49 @@ fn describe_bitbucket(tool: &Tool, mut data: Value) -> Value {
     data["parameters"] = json!(parameters);
     data["examples"] = json!([{"note":"Synthetic example, not live verification evidence.","argv":argv,"exit_code":0,"output":{"ok":true,"command":tool.name,"data":example_data,"error":null}}]);
     data
+}
+
+fn common(data: &mut Value, bitbucket: bool) {
+    let operation_output = data.as_object_mut().expect("operation metadata is an object").remove("output");
+    data["configuration"] = json!({
+        "site": {
+            "environment":"ATLASSIAN_SITE", "flag":"--site", "required":!bitbucket, "ignored":bitbucket,
+            "rule":if bitbucket { "Not used by Bitbucket; requests go only to https://api.bitbucket.org/2.0." } else { "HTTPS origin with a nonempty subdomain of atlassian.net; no userinfo, nondefault port, query, fragment, or path except /. Trailing slash is normalized." }
+        },
+        "email":{"environment":"ATLASSIAN_EMAIL","flag":"--email","required":true},
+        "token":{"environment":"ATLASSIAN_API_TOKEN","required":true,"environment_only":false,"saved_key":"ATLASSIAN_API_TOKEN"},
+        "saved_credentials":{
+            "setup_command":"atl auth login","inspect_command":"atl auth status",
+            "file":"credentials.env in the platform user configuration directory's atl subdirectory",
+            "directory_override":"ATL_CONFIG_DIR (absolute path)",
+            "format":"Literal KEY=value lines for ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN; no shell expansion or execution, quotes are literal.",
+            "security":"Plaintext token; Unix directory 0700 and file 0600. Symlink directories/files and group/other permissions are rejected. No automatic repository .env loading.",
+            "remote_verified":false
+        },
+        "precedence":"Per setting: explicit site/email flags, then environment, then saved credentials. An explicitly blank or invalid override fails rather than falling back. Saved file is read only if a setting is missing from flags/environment; malformed or insecure saved files fail closed. Missing, blank, control-containing or non-UTF-8 credentials fail before network access.",
+        "offline_tools_require_credentials":false
+    });
+    data["transport"] = json!({
+        "https_only":true,"timeout_seconds_per_request":10,
+        "follow_redirects":false,"automatic_retries":false,
+        "tenant_discovery":if bitbucket { None } else { Some("Unauthenticated GET to the configured site's /_edge/tenant_info, once per Jira or Confluence invocation; requires HTTP 200 and a UUID cloudId.") },
+        "authentication":if bitbucket { "HTTP Basic with Atlassian account email and API token on individual requests to https://api.bitbucket.org only. No response URLs are followed." } else { "HTTP Basic on individual requests to https://api.atlassian.com only. No response URLs are followed." }
+    });
+    data["exit_codes"] = json!({
+        "0":{"meaning":"Successful read, preview, observed target-state noop, or verified write.","code":null},
+        "2":{"meaning":"Invalid arguments, configuration, or failed precondition; no write attempted.","codes":["invalid_arguments","configuration","precondition_failed"]},
+        "3":{"meaning":"HTTP, transport, or invalid response failure before a write attempt.","codes":["http_error","transport_error","invalid_response"]},
+        "4":{"meaning":"Write attempted but combined write/readback success was not verified. Inspect observations; do not automatically retry.","code":"write_not_verified","automatic_retry":false}
+    });
+    data["output"] = json!({
+        "format":"By default, exactly one JSON object and newline on stdout; no routine stderr. --human selects readable text without changing behavior or exit codes, including when piped. Explicit help/version are plain text; auth login prompts use the terminal.",
+        "human":{"flag":"--human","global":true,"default":false,"stable_machine_contract":false,"automatic_tty_detection":false,"terminal_controls_escaped":true},
+        "envelope":{"ok":"boolean","command":"string | null","data":"operation data | null","error":{"code":"string","message":"string","http_status":"integer | null"}},
+        "error_nullable":true,
+        "failure_data":"Null before useful operation data exists. Failed attempted writes retain their full outcome.",
+        "privacy":"Requested successful data and write previews can contain private content. Errors do not echo inputs, secrets, or raw provider error bodies."
+    });
+    if let Some(Value::Object(output)) = operation_output {
+        for (key, value) in output { data["output"][key] = value; }
+    }
 }

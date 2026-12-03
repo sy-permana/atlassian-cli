@@ -24,6 +24,8 @@ pub(crate) fn render(outcome: &Outcome, output: &mut impl Write) -> io::Result<(
         Some("bitbucket.pr.get") => pull_request(output, data),
         Some("bitbucket.pr.comments") => comments(output, data),
         Some("bitbucket.pr.create" | "bitbucket.pr.reply") => bitbucket_write(output, data),
+        _ if data["write_attempted"].is_boolean() => write_observation(output, data),
+        _ if data["text"].is_string() => raw_text(output, data),
         Some("tools.list") => {
             writeln!(output, "Available product operations")?;
             if let Some(tools) = data["tools"].as_array() {
@@ -203,6 +205,19 @@ fn prose(output: &mut impl Write, value: &Value) -> io::Result<()> {
     }
 }
 
+fn raw_text(output: &mut impl Write, data: &Value) -> io::Result<()> {
+    if let Some(range) = data.get("range").filter(|range| !range.is_null()) {
+        row(output, "Requested range", range)?;
+    }
+    if data["http_status"] == 206 {
+        writeln!(output, "Partial response (HTTP 206).")?;
+        row(output, "Content range", &data["content_range"])?;
+    } else if data["http_status"] == 200 && !data["range"].is_null() {
+        writeln!(output, "Full response (HTTP 200); the server did not apply the requested range.")?;
+    }
+    prose(output, &data["text"])
+}
+
 fn pull_request(output: &mut impl Write, data: &Value) -> io::Result<()> {
     write!(output, "PR #")?; scalar(output, &data["id"])?;
     write!(output, "  ")?; text(output, string(&data["title"]))?; writeln!(output)?;
@@ -282,6 +297,34 @@ fn bitbucket_write(output: &mut impl Write, data: &Value) -> io::Result<()> {
     if data["post_attempted"] == true {
         row(output, "POST HTTP status", &data["post_http_status"])?;
         row(output, "POST error", &data["post_error"])?;
+        row(output, "Readback HTTP status", &data["verification_http_status"])?;
+        row(output, "Readback error", &data["verification_error"])?;
+        row(output, "Observed resource ID", &data["after"]["id"])?;
+    }
+    row(output, "Verified", &data["verified"])
+}
+
+fn write_observation(output: &mut impl Write, data: &Value) -> io::Result<()> {
+    writeln!(output, "{}", if data["mode"] == "preview" {
+        "Preview only; no write attempted."
+    } else if data["write_attempted"] == false {
+        "No write attempted; the observed state already matches."
+    } else if data["verified"] == true {
+        "Write verified."
+    } else {
+        "Write not verified. Do not retry automatically."
+    })?;
+    row(output, "Method", &data["method"])?;
+    for (key, label) in [("issue", "Issue"), ("page_id", "Page"), ("workspace", "Workspace"),
+        ("repo", "Repository"), ("pr_id", "PR"), ("comment_id", "Comment"), ("parent_id", "Parent")] {
+        if let Some(value) = data.get(key) { row(output, label, value)?; }
+    }
+    writeln!(output, "Request body:")?;
+    tree(output, &data["body"], 2)?;
+    row(output, "Write attempted", &data["write_attempted"])?;
+    if data["write_attempted"] == true {
+        row(output, "Write HTTP status", &data["write_http_status"])?;
+        row(output, "Write error", &data["write_error"])?;
         row(output, "Readback HTTP status", &data["verification_http_status"])?;
         row(output, "Readback error", &data["verification_error"])?;
         row(output, "Observed resource ID", &data["after"]["id"])?;
@@ -481,5 +524,55 @@ mod tests {
             }
             assert!(!output.contains("Creation verified."));
         }
+    }
+
+    #[test]
+    fn generic_updates_do_not_confuse_observed_state_with_verified_writes() {
+        let mut data = json!({
+            "mode":"preview","method":"PUT","page_id":"100",
+            "body":{"title":"Updated title"},"write_attempted":false,
+            "write_http_status":null,"write_error":null,"after":null,
+            "verification_http_status":null,"verification_error":null,"verified":false
+        });
+        let preview = display(&Outcome::success("confluence.page.update", data.clone()));
+        assert!(preview.contains("Preview only; no write attempted."));
+        assert!(preview.contains("title: Updated title"));
+        assert!(!preview.contains("Write verified."));
+        data["mode"] = json!("execute");
+        data["write_attempted"] = json!(true);
+        data["write_error"] = json!("timeout");
+        data["after"] = json!({"id":"100","title":"Updated title"});
+        data["verification_http_status"] = json!(200);
+        let failure = crate::output::Failure::new("write_not_verified", "The attempted write was not verified.", 4);
+        let output = display(&Outcome::failure(Some("confluence.page.update"), failure, Some(data)));
+        for expected in ["Error [write_not_verified]", "Do not retry automatically", "Write error: timeout",
+            "Readback HTTP status: 200", "Observed resource ID: 100", "Verified: false"] {
+            assert!(output.contains(expected), "missing {expected}: {output}");
+        }
+        assert!(!output.contains("Write verified."));
+    }
+
+    #[test]
+    fn diff_and_log_text_keep_lines_but_escape_terminal_controls() {
+        for operation in ["bitbucket.pr.diff", "bitbucket.pipeline.log"] {
+            let output = display(&Outcome::success(operation, json!({"text":"+first\n-second\u{1b}[2J\n\u{202e}spoof"})));
+            assert!(output.contains("  +first\n  -second\\u{1b}[2J"));
+            assert!(!output.contains('\u{1b}'));
+            assert!(!output.contains('\u{202e}'));
+        }
+    }
+
+    #[test]
+    fn partial_logs_are_explicit_and_an_ignored_range_is_not_called_partial() {
+        let mut data = json!({"range":"bytes=-10","http_status":206,"content_range":"bytes 90-99/100","text":"last lines"});
+        let partial = display(&Outcome::success("bitbucket.pipeline.log", data.clone()));
+        for expected in ["Requested range: bytes=-10", "Partial response (HTTP 206)", "Content range: bytes 90-99/100", "  last lines"] {
+            assert!(partial.contains(expected), "missing {expected}: {partial}");
+        }
+        data["http_status"] = json!(200);
+        data["content_range"] = Value::Null;
+        let full = display(&Outcome::success("bitbucket.pipeline.log", data));
+        assert!(full.contains("Full response (HTTP 200); the server did not apply the requested range."));
+        assert!(!full.contains("Partial response"));
     }
 }
