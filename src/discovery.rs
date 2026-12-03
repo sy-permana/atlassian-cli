@@ -49,8 +49,16 @@ pub fn describe(name: &str) -> Option<Value> {
             "rule":"HTTPS origin with a nonempty subdomain of atlassian.net; no userinfo, nondefault port, query, fragment, or path except /. Trailing slash is normalized."
         },
         "email":{"environment":"ATLASSIAN_EMAIL","flag":"--email","required":true},
-        "token":{"environment":"ATLASSIAN_API_TOKEN","required":true,"environment_only":true},
-        "precedence":"Explicit site/email flags override environment values. Missing, blank or non-UTF-8 configuration fails before network access.",
+        "token":{"environment":"ATLASSIAN_API_TOKEN","required":true,"environment_only":false,"saved_key":"ATLASSIAN_API_TOKEN"},
+        "saved_credentials":{
+            "setup_command":"atl auth login","inspect_command":"atl auth status",
+            "file":"credentials.env in the platform user configuration directory's atl subdirectory",
+            "directory_override":"ATL_CONFIG_DIR (absolute path)",
+            "format":"Literal KEY=value lines for ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN; no shell expansion or execution, quotes are literal.",
+            "security":"Plaintext token; Unix directory 0700 and file 0600. Symlink directories/files and group/other permissions are rejected. No automatic repository .env loading.",
+            "remote_verified":false
+        },
+        "precedence":"Per setting: explicit site/email flags, then environment, then saved credentials. An explicitly blank or invalid override fails rather than falling back. Saved file is read only if a setting is missing from flags/environment; malformed or insecure saved files fail closed. Missing, blank, control-containing or non-UTF-8 credentials fail before network access.",
         "offline_tools_require_credentials":false
     });
     data["transport"] = json!({
@@ -66,7 +74,8 @@ pub fn describe(name: &str) -> Option<Value> {
         "4":{"meaning":"Write attempted but combined POST/readback success was not verified. Inspect observations; do not automatically retry.","code":"write_not_verified","automatic_retry":false}
     });
     data["output"] = json!({
-        "format":"Exactly one JSON object and newline on stdout; no routine stderr. Explicit help and version are plain-text exceptions.",
+        "format":"By default, exactly one JSON object and newline on stdout; no routine stderr. --human selects readable text without changing behavior or exit codes, including when piped. Explicit help/version are plain text; auth login prompts use the terminal.",
+        "human":{"flag":"--human","global":true,"default":false,"stable_machine_contract":false,"automatic_tty_detection":false,"terminal_controls_escaped":true},
         "envelope":{"ok":"boolean","command":"string | null","data":"operation data | null","error":{"code":"string","message":"string","http_status":"integer | null"}},
         "error_nullable":true,
         "failure_data":"Null before useful operation data exists. A failed attempted transition retains the full transition outcome.",

@@ -2,7 +2,8 @@
 
 A personal, **unofficial** Rust CLI for named Atlassian Cloud operations. Not an
 Atlassian product or affiliated with or endorsed by Atlassian. JSON-first,
-noninteractive, direct REST; no MCP, Python runtime, or generic HTTP passthrough.
+direct REST; no MCP, Python runtime, or generic HTTP passthrough. Jira commands
+are noninteractive; one-time credential setup is interactive.
 
 Currently supports Jira issue reads, transition discovery and simple
 screenless/fieldless status changes. Confluence and Bitbucket are not implemented.
@@ -56,22 +57,63 @@ with the executable; do not scan source files to learn how to invoke it.
 
 ## Credentials and reads
 
+Run once in your terminal:
+
 ```sh
-export ATLASSIAN_SITE=https://example.atlassian.net
-export ATLASSIAN_EMAIL=you@example.com
-# Supply ATLASSIAN_API_TOKEN through your existing secure environment setup.
+atl auth login
+```
+
+Enter your HTTPS Atlassian site, account email and API token. Token input is hidden.
+Login saves configuration locally; it **does not verify remote access**. Then:
+
+```sh
+atl auth status
 atl jira issue get TEST-1
 atl jira issue get TEST-1 --fields summary,status,description,assignee
 atl jira issue transitions TEST-1
 ```
 
-Jira calls require all three environment settings; global `--site` and `--email`
-override their environment values. Token is environment-only, never a flag or a
-persisted CLI setting. Site must be an HTTPS `*.atlassian.net` origin, without
-userinfo, nondefault port, query, fragment or a path other than `/`. Issue arguments
-are keys or IDs, not browse URLs. Default fields are `summary,status`; `--fields`
-replaces that selection. Returned provider fields, canonical keys and nulls are
-preserved. Successful output can contain private content: handle it accordingly.
+No credential exports or shell startup edits are needed. Agents can use the same
+saved configuration from any working directory. `auth status` reports the effective
+site/email, credentials path and token source, never the token. Both auth commands
+are local-only. Login requires a terminal and replaces saved credentials only after
+all inputs pass local validation; rerun it to rotate credentials.
+
+### Saved credentials
+
+Site, email and token are stored in one **plaintext** `credentials.env`:
+
+| Platform | Default location |
+| --- | --- |
+| macOS | `~/Library/Application Support/atl/credentials.env` |
+| Linux | `${XDG_CONFIG_HOME:-$HOME/.config}/atl/credentials.env` |
+| Windows | `%APPDATA%\\atl\\credentials.env` |
+
+`ATL_CONFIG_DIR` can select a different absolute directory. On Unix, login creates
+the directory with mode `0700` and the file with mode `0600`; insecure existing
+permissions and symlink directories/files are rejected, not silently repaired.
+On Windows, storage inherits the user configuration directory's ACLs; protect it
+accordingly. Updates replace the file atomically, without truncating old credentials
+on a failed write.
+
+The file uses literal `KEY=value` lines with keys `ATLASSIAN_SITE`,
+`ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`. Blank lines and `#` comment lines are
+allowed; values are not evaluated or expanded, quotes are literal, and duplicate
+or unknown keys are rejected. Do not source this file, share it, or commit it.
+The CLI never searches the current directory or automatically loads a repository
+`.env`.
+
+For CI or temporary overrides, environment variables still work. Resolution is
+**flags → environment → saved credentials**, per setting. Only site/email accept
+flags; the token never does. A present but invalid override fails rather than
+falling back. The saved file is read only when some setting is missing from
+flags/environment; a malformed, unreadable or insecure saved file fails closed.
+
+Site must be an HTTPS `*.atlassian.net` origin, without userinfo, nondefault port,
+query, fragment or a path other than `/`. Issue arguments are keys or IDs, not browse
+URLs. Default fields are `summary,status`; `--fields` replaces that selection.
+Returned provider fields, canonical keys and nulls are preserved. Successful output
+can contain private content: handle it accordingly.
 
 ## Safe status changes
 
@@ -96,11 +138,29 @@ accident guard, not an authorization boundary or organizational policy approval.
 
 ## Results and recovery
 
-Normal results are one JSON object and newline on stdout, with no routine stderr.
-Explicit help/version are plain text. Envelopes have `ok`, `command`, `data`, and
-`error`; errors have `code`, `message`, and nullable `http_status`. The command is
-null if parsing did not identify it; failure data is normally null, but attempted
-writes retain the complete outcome. Inspect exit status as well as JSON `ok`.
+JSON remains the default in terminals and pipes. Add global `--human` before or
+after subcommands for readable results and errors:
+
+```sh
+atl --human auth login
+atl --human auth status
+atl --human jira issue get TEST-1
+atl jira issue transitions TEST-1 --human
+```
+
+The human view summarizes selected issue fields and omits API metadata. It shows
+transition restrictions and independent POST/readback outcomes, including uncertain
+writes; it never prints auth tokens. Provider-supplied terminal controls are escaped.
+It is a display format, not a stable machine contract: agents should use default
+JSON. The flag changes neither API requests, write safeguards nor exit codes.
+
+Default results are one JSON object and newline on stdout, with no routine stderr.
+`--human` writes text to stdout instead. Interactive `auth login` prompts use the
+terminal, not stdout; explicit help/version are plain text. JSON envelopes have
+`ok`, `command`, `data`, and `error`; errors have `code`, `message`, and nullable
+`http_status`. The command is null if parsing did not identify it; failure data is
+normally null, but attempted writes retain the complete outcome. Inspect exit
+status as well as JSON `ok` or the human error.
 
 | Exit | Meaning | Action |
 | --- | --- | --- |
@@ -126,6 +186,7 @@ denial or broaden credentials.
 ```sh
 cargo test --locked --lib
 cargo test --locked --test cli
+cargo test --locked --test auth
 ```
 
 Tests use local HTTP fixtures and synthetic credentials, not live Jira writes.

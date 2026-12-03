@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use std::io::{self, Write};
 
 pub struct Failure {
     pub code: &'static str,
@@ -24,6 +25,15 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    pub fn write_to(&self, output: &mut impl Write, human: bool) -> io::Result<()> {
+        if human {
+            crate::human::render(self, output)
+        } else {
+            serde_json::to_writer(&mut *output, &self.value).map_err(io::Error::other)?;
+            writeln!(output)
+        }
+    }
+
     pub fn success(command: &str, data: Value) -> Self {
         Self { exit_code: 0, value: json!({"ok":true,"command":command,"data":data,"error":null}) }
     }

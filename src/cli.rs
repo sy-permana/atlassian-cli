@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 
-const CREDENTIAL_HELP: &str = "Credentials: --site and --email override ATLASSIAN_SITE and ATLASSIAN_EMAIL. ATLASSIAN_API_TOKEN supplies the secret (environment only). Jira commands require all three values. Writes are read-only previews unless --execute is explicitly supplied. No prompts are used.";
+const CREDENTIAL_HELP: &str = "Credentials: run atl auth login once to save private credentials. Precedence: --site/--email flags, then ATLASSIAN_SITE/ATLASSIAN_EMAIL/ATLASSIAN_API_TOKEN, then the saved credentials.env. Token is never a flag. ATL_CONFIG_DIR overrides the user configuration directory (absolute path). Jira commands never prompt. Writes are read-only previews unless --execute is explicitly supplied.";
 
 #[derive(Parser, Debug)]
 #[command(name = "atl", version, about = "Unofficial personal Atlassian Cloud CLI with JSON results", after_help = CREDENTIAL_HELP, color = clap::ColorChoice::Never)]
@@ -11,12 +11,20 @@ pub struct Cli {
     /// Account email; overrides ATLASSIAN_EMAIL
     #[arg(long, global = true, value_name = "EMAIL")]
     pub email: Option<String>,
+    /// Show readable text instead of the default JSON (same behavior and exit codes)
+    #[arg(long, global = true)]
+    pub human: bool,
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Save credentials interactively or inspect configuration without exposing the token
+    Auth {
+        #[command(subcommand)]
+        command: AuthCommand,
+    },
     /// Discover implemented operations without credentials or network access
     Tools {
         #[command(subcommand)]
@@ -27,6 +35,16 @@ pub enum Command {
         #[command(subcommand)]
         command: JiraCommand,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AuthCommand {
+    /// Save site, email and a hidden token in the user configuration directory (no network)
+    #[command(after_help = "Requires an interactive terminal. Prompts go to the terminal; stdout is JSON by default, or readable text with --human. Replaces saved credentials only after local validation. Does not verify remote access. Token is stored as plaintext with owner-only Unix permissions, never in this repository.")]
+    Login,
+    /// Inspect effective configuration and token source offline; never print the token
+    #[command(after_help = CREDENTIAL_HELP)]
+    Status,
 }
 
 #[derive(Subcommand, Debug)]
@@ -91,6 +109,8 @@ impl Cli {
         match &self.command {
             Command::Tools { command: ToolsCommand::List } => "tools.list",
             Command::Tools { command: ToolsCommand::Describe { .. } } => "tools.describe",
+            Command::Auth { command: AuthCommand::Login } => "auth.login",
+            Command::Auth { command: AuthCommand::Status } => "auth.status",
             Command::Jira { command: JiraCommand::Issue { command } } => match command {
                 IssueCommand::Get { .. } => "jira.issue.get",
                 IssueCommand::Transitions { .. } => "jira.issue.transitions",

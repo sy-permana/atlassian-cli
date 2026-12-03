@@ -1,7 +1,10 @@
+mod auth;
+mod credentials;
 pub mod cli;
 pub mod config;
 pub mod discovery;
 pub mod http;
+mod human;
 pub mod jira;
 pub mod output;
 
@@ -19,6 +22,7 @@ pub fn run(cli: Cli, env: Environment) -> Outcome {
                 None => Outcome::failure(Some(name), Failure::new("invalid_arguments", "Unknown operation. Use tools list to discover supported operations.", 2), None),
             }
         }
+        Command::Auth { command } => auth::run(command, cli.site, cli.email, &env),
         Command::Jira { command: JiraCommand::Issue { command } } => {
             let result = (|| -> Result<_, Failure> {
                 jira::validate(&command)?;

@@ -9,7 +9,7 @@ const API: &str = "/ex/jira/11111111-1111-4111-8111-111111111111/rest/api/3";
 const BASIC: &str = "Basic cm9ib3RAZXhhbXBsZS5jb206c3ludGhldGljLXRva2Vu";
 
 fn environment() -> Environment {
-    Environment { site: Some("https://example.atlassian.net".into()), email: Some("robot@example.com".into()), token: Some("synthetic-token".into()) }
+    Environment { site: Some("https://example.atlassian.net".into()), email: Some("robot@example.com".into()), token: Some("synthetic-token".into()), ..Environment::default() }
 }
 fn config() -> Config { Config::resolve(None, None, &environment()).unwrap_or_else(|_| panic!("synthetic configuration rejected")) }
 fn status(id: &str, name: &str) -> Value { json!({"id":id,"name":name}) }
@@ -495,7 +495,7 @@ fn described_arguments_match_the_parser_contract() {
         let description = crate::discovery::describe(&name).unwrap();
         let described = description["parameters"].as_array().unwrap();
         let args: Vec<_> = command.get_arguments()
-            .filter(|arg| !["site", "email", "help", "version"].contains(&arg.get_id().as_str()))
+            .filter(|arg| !["site", "email", "human", "help", "version"].contains(&arg.get_id().as_str()))
             .collect();
         assert_eq!(args.len(), described.len(), "{name}");
         for arg in args {

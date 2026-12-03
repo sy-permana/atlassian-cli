@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::{ffi::OsString, path::PathBuf};
 use url::Url;
 
 use crate::output::Failure;
@@ -8,6 +8,7 @@ pub struct Environment {
     pub site: Option<OsString>,
     pub email: Option<OsString>,
     pub token: Option<OsString>,
+    pub config_dir: Option<PathBuf>,
 }
 
 impl Environment {
@@ -16,7 +17,18 @@ impl Environment {
             site: std::env::var_os("ATLASSIAN_SITE"),
             email: std::env::var_os("ATLASSIAN_EMAIL"),
             token: std::env::var_os("ATLASSIAN_API_TOKEN"),
+            config_dir: std::env::var_os("ATL_CONFIG_DIR").map(PathBuf::from)
+                .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.config_dir().join("atl"))),
         }
+    }
+
+    pub(crate) fn credentials_path(&self) -> Result<Option<PathBuf>, Failure> {
+        self.config_dir.as_ref().map(|directory| {
+            if !directory.is_absolute() || directory.to_str().is_none() {
+                return Err(Failure::new("configuration", "The configuration directory must be an absolute UTF-8 path. Check ATL_CONFIG_DIR.", 2));
+            }
+            Ok(directory.join("credentials.env"))
+        }).transpose()
     }
 }
 
@@ -32,22 +44,37 @@ impl Config {
         email: Option<String>,
         env: &Environment,
     ) -> Result<Self, Failure> {
-        let site = setting(site, &env.site)?;
-        let email = setting(email, &env.email)?;
-        let token = setting(None, &env.token)?;
+        let needs_saved = (site.is_none() && env.site.is_none())
+            || (email.is_none() && env.email.is_none()) || env.token.is_none();
+        let saved = if needs_saved {
+            crate::credentials::load(env.credentials_path()?.as_deref())?
+        } else {
+            crate::credentials::Saved::default()
+        };
+        Self::from_values(
+            setting(site, &env.site, saved.site.as_deref())?,
+            setting(email, &env.email, saved.email.as_deref())?,
+            setting(None, &env.token, saved.token.as_deref())?,
+        )
+    }
+
+    pub(crate) fn from_values(site: String, email: String, token: String) -> Result<Self, Failure> {
+        if [&email, &token].iter().any(|value| value.trim().is_empty() || value.chars().any(char::is_control)) {
+            return Err(configuration());
+        }
         Ok(Self { site: validate_site(&site)?, email, token })
     }
 }
 
 fn configuration() -> Failure {
-    Failure::new("configuration", "Configuration must contain valid nonblank UTF-8 credentials and an HTTPS Atlassian site origin.", 2)
+    Failure::new("configuration", "Missing or invalid credentials. Run atl auth login, or supply valid ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN overrides.", 2)
 }
 
-fn setting(explicit: Option<String>, fallback: &Option<OsString>) -> Result<String, Failure> {
-    let value = match explicit {
-        Some(value) => value,
-        None => fallback.as_ref().ok_or_else(configuration)?
-            .to_str().ok_or_else(configuration)?.to_owned(),
+fn setting(explicit: Option<String>, fallback: &Option<OsString>, saved: Option<&str>) -> Result<String, Failure> {
+    let value = match (explicit, fallback) {
+        (Some(value), _) => value,
+        (None, Some(value)) => value.to_str().ok_or_else(configuration)?.to_owned(),
+        (None, None) => saved.ok_or_else(configuration)?.to_owned(),
     };
     if value.trim().is_empty() {
         return Err(configuration());
@@ -128,6 +155,7 @@ mod tests {
             site: Some("https://example.atlassian.net".into()),
             email: Some("robot@example.com".into()),
             token: Some("synthetic-token".into()),
+            ..Environment::default()
         }
     }
 
