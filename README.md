@@ -5,9 +5,17 @@ Atlassian product or affiliated with or endorsed by Atlassian. JSON-first,
 direct REST; no MCP, Python runtime, or generic HTTP passthrough. Product commands
 are noninteractive; one-time credential setup is interactive.
 
-Supports Jira issue reads and simple screenless/fieldless status changes, plus
-Bitbucket Cloud PR details, comments, creation and threaded replies. Confluence
-is not implemented.
+Essential automation coverage:
+
+- **Jira:** JQL search; read/create/update/assign issues; project, field and
+  assignable-user discovery; read/add/edit comments; guarded status transitions.
+- **Bitbucket:** repositories and branches; PR list/details/diff/create/update;
+  comments and threaded replies; read-only pipeline status, steps and logs.
+- **Confluence:** spaces and CQL search; read/create/version-checked page updates;
+  footer and inline comments, replies and text-anchored inline comment creation.
+
+No delete, PR approval or merge commands are exposed. This is a focused Rust
+implementation, not the upstream MCP server's entire catalog.
 The executable is `atl`; the Cargo package remains `atlassian-cli`.
 
 ## Install
@@ -53,6 +61,9 @@ atl tools describe jira.issue.transition
 atl tools describe bitbucket.pr.get
 atl tools describe bitbucket.pr.create
 atl tools describe bitbucket.pr.reply
+atl tools describe jira.issue.create
+atl tools describe bitbucket.pr.update
+atl tools describe confluence.page.update
 ```
 
 Use names from the catalog. Unknown names fail with exit 2; discovery does not
@@ -123,6 +134,24 @@ Bitbucket uses the same effective account email and API token, but does not requ
 or use `ATLASSIAN_SITE`/`--site` and does not perform Jira tenant discovery. The token
 must authorize Bitbucket operations; a token that works for Jira is not proof of
 Bitbucket access. There is no app-password fallback or automatic scope escalation.
+
+## Jira issue automation
+
+Discover the project, issue type and create-field metadata before constructing
+an issue. Required fields and custom fields vary by project. Field and assignable
+user lookups provide the provider identifiers needed for updates and assignments;
+do not guess account IDs from display names.
+
+Create/update commands accept explicit JSON field files. Follow the selected
+operation's `tools describe` contract for the file shape. Jira rich text remains
+native Atlassian Document Format (ADF), including rich comment bodies; it is not
+flattened into Markdown. Status changes use the separate guarded transition
+operation, not issue field updates.
+
+Writes preview the exact body after fresh context reads. Updates and comment
+edits bind subsequent requests to the observed resource identity. Preflight is
+not an atomic compare-and-swap. JQL search uses the enhanced search endpoint and
+its explicit page token; list commands return one page, never all pages silently.
 
 ## Safe status changes
 
@@ -203,6 +232,40 @@ and [branch endpoint](https://developer.atlassian.com/cloud/bitbucket/rest/api-g
 Respect account and organizational restrictions; do not broaden credentials to
 bypass a denial.
 
+### Repository context and pipelines
+
+Repository and branch discovery, PR listing and PR diffs provide context before
+writing. PR updates and comment creation/edits use the same preview-first workflow
+as existing creation/replies. Omitted editable fields are left unchanged.
+
+PR diffs are constructed from freshly observed source/destination commit hashes
+using the repository diff API. This avoids the redirecting PR diff endpoint and
+also requires repository read access.
+
+Pipeline commands are **read-only**: list runs, inspect a run and its steps, and
+request a step's log. Logs accept an explicit `--range` byte range for bounded
+context, for example `bytes=-65536`; partial-response metadata is preserved.
+Without it, logs are not silently truncated. If Bitbucket redirects a log to
+storage, the CLI reports the HTTP failure instead of following the redirect or
+sending credentials to another origin. No pipeline trigger or stop is exposed.
+
+## Confluence pages and comments
+
+Use space lookup and CQL search to find the exact page before editing. Native
+`storage` or `atlas_doc_format` bodies are supplied explicitly; the CLI does not
+pretend Markdown is Confluence storage format. Use UTF-8 files for substantial
+page or comment content, following the operation's body-file contract.
+
+Page updates require `--expect-version`. A fresh read must match that version;
+the update requests the next version and verifies its contents with a readback.
+Stale versions fail before a write. There is no force-overwrite or automatic retry.
+
+Comment operations distinguish footer and inline comments. You can read existing
+threads, add page comments, reply to either type, and create a new inline comment
+with an explicit text selection and occurrence metadata. The CLI does not
+silently guess which occurrence to anchor. Replies preserve their parent's type
+and page context.
+
 ## Results and recovery
 
 JSON remains the default in terminals and pipes. Add global `--human` before or
@@ -216,9 +279,10 @@ atl jira issue transitions TEST-1 --human
 ```
 
 The human view summarizes selected issue/PR fields and omits API metadata. It
-shows comment threads, inline locations, pagination, transition restrictions and
-independent POST/readback outcomes, including uncertain writes; it never prints
-auth tokens. Provider-supplied terminal controls are escaped.
+shows comment threads, inline locations, pagination and independent write/readback
+outcomes, including uncertain writes. Diffs and logs retain readable lines;
+provider-supplied terminal controls are escaped. Authentication values are excluded
+from diagnostics and auth status; requested provider content can itself be sensitive.
 It is a display format, not a stable machine contract: agents should use default
 JSON. The flag changes neither API requests, write safeguards nor exit codes.
 
@@ -232,19 +296,24 @@ status as well as JSON `ok` or the human error.
 
 | Exit | Meaning | Action |
 | --- | --- | --- |
-| 0 | Read, preview, observed-state noop, or verified execution succeeded | Inspect `mode`, `post_attempted`, and `verified` for writes |
+| 0 | Read, preview, observed-state noop, or verified execution succeeded | Inspect `mode`, `write_attempted`/`post_attempted`, and `verified` for writes |
 | 2 | Invalid arguments/configuration or failed preconditions; no write attempted | Correct input or reread current state |
 | 3 | HTTP, transport or malformed-response failure before a write attempt | Inspect the safe error; do not infer an organization-wide API restriction |
-| 4 | A write was attempted but not verified | **Never automatically retry**; inspect POST and readback observations separately |
+| 4 | A write was attempted but not verified | **Never automatically retry**; inspect write and readback observations separately |
 
-For exit 4 inspect `data.post_http_status`, `post_error`, `after`,
-`verification_http_status`, and `verification_error`. A timed-out/failed POST plus
-an observed target still reports failure, not a verified write. Read current state
-as needed; do not automatically resend, roll back, comment, or edit other fields.
-`tools describe jira.issue.transition` includes a complete synthetic exit-4 example.
+New write operations report `write_attempted`, `write_http_status`, and
+`write_error`; existing Jira transitions and Bitbucket PR create/reply retain
+`post_attempted`, `post_http_status`, and `post_error`. Both retain `after`,
+`verification_http_status`, `verification_error`, and `verified`.
+A timed-out/failed write plus an observed target still reports failure, not a
+verified write. Known-ID updates read back once even after a failed write.
+Creations only read back when a confirmed successful response supplies a usable
+new ID; an unknown ID is not searched for or retried. Read current state as needed;
+do not automatically resend, roll back, comment, or edit other fields.
+`tools describe jira.issue.transition` includes a synthetic exit-4 example.
 
-Each Jira invocation resolves its tenant once without authentication, then sends
-Basic authentication only to `https://api.atlassian.com`. Bitbucket sends Basic
+Each Jira or Confluence invocation resolves its tenant once without authentication,
+then sends Basic authentication only to `https://api.atlassian.com`. Bitbucket sends Basic
 authentication only to `https://api.bitbucket.org`, without tenant discovery.
 Both keep TLS verification on, disable redirects and all automatic retries, and
 time out each request after ten seconds. Access success does not establish policy
@@ -260,3 +329,9 @@ cargo test --locked --test auth
 
 Tests use local HTTP fixtures and synthetic credentials, not live provider writes.
 See [AGENTS.md](AGENTS.md) for task-to-file routing and safety constraints.
+
+## Upstream attribution
+
+Jira and Confluence coverage references the MIT-licensed
+[mcp-atlassian](https://github.com/sooperset/mcp-atlassian) project.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the retained notice.

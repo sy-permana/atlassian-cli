@@ -1,7 +1,11 @@
-use crate::{cli::PrCommand, config::Account, output::{Failure, Outcome}};
+use crate::{config::Account, input::{load_text, text_arguments}, output::{Failure, Outcome}};
+use self::cli::{BitbucketCommand, PrCommand};
+pub mod cli;
+pub mod discovery;
+mod operations;
 use reqwest::{blocking::{Client, RequestBuilder}, header::ACCEPT};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{collections::HashSet, time::Duration};
 use url::Url;
 use uuid::Uuid;
 
@@ -25,26 +29,6 @@ fn segment(value: &str) -> bool {
 fn branch(value: &str) -> bool {
     !value.trim().is_empty() && value != "." && value != ".."
         && !value.chars().any(|c| c == '\\' || c.is_control())
-}
-fn text(value: &str) -> bool {
-    !value.chars().any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
-}
-fn text_arguments(raw: Option<&str>, file: Option<&Path>, required: bool) -> Result<(), Failure> {
-    if (raw.is_some() && file.is_some()) || (required && raw.is_none() && file.is_none())
-        || raw.is_some_and(|v| !text(v) || (required && v.trim().is_empty())) {
-        return Err(arguments());
-    }
-    Ok(())
-}
-fn load_text(raw: Option<&str>, file: Option<&Path>, required: bool) -> Result<Option<String>, Failure> {
-    let value = match (raw, file) {
-        (Some(value), None) => Some(value.to_owned()),
-        (None, Some(path)) => Some(std::fs::read_to_string(path).map_err(|_| arguments())?),
-        (None, None) => None,
-        _ => return Err(arguments()),
-    };
-    text_arguments(value.as_deref(), None, required)?;
-    Ok(value)
 }
 fn reviewer_id(value: &str) -> Result<Uuid, Failure> {
     Uuid::parse_str(value).map_err(|_| arguments())
@@ -77,6 +61,7 @@ pub fn validate(command: &PrCommand) -> Result<(), Failure> {
             text_arguments(content.as_deref(), content_file.as_deref(), true)?;
             (workspace, repo)
         }
+        _ => return operations::validate_pr(command),
     };
     if !segment(workspace) || !segment(repo) { return Err(arguments()); }
     Ok(())
@@ -110,11 +95,11 @@ impl Transport {
         if url.origin() != self.base.origin() {
             return Err(Failure::new("configuration", "API origin is not allowed.", 2));
         }
-        Ok(request.header(ACCEPT, "application/json").basic_auth(&account.email, Some(&account.token)))
+        Ok(request.basic_auth(&account.email, Some(&account.token)))
     }
     fn get(&self, url: Url, account: &Account) -> Result<Value, Failure> {
         let response = self.authorize(self.client.get(url.clone()), &url, account)?
-            .send().map_err(transport_error)?;
+            .header(ACCEPT, "application/json").send().map_err(transport_error)?;
         let status = response.status().as_u16();
         if status != 200 {
             return Err(Failure::new("http_error", "The server rejected the request.", 3).status(status));
@@ -122,12 +107,53 @@ impl Transport {
         let bytes = response.bytes().map_err(|e| transport_error(e).status(status))?;
         serde_json::from_slice(&bytes).map_err(|_| invalid())
     }
+    fn get_text(&self, url: Url, account: &Account) -> Result<String, Failure> {
+        self.get_text_response(url, account, None).map(|(text, _, _)| text)
+    }
+    fn get_text_response(&self, url: Url, account: &Account, range: Option<&str>) -> Result<(String, u16, Option<String>), Failure> {
+        let mut request = self.authorize(self.client.get(url.clone()), &url, account)?.header(ACCEPT, "text/plain");
+        if let Some(range) = range { request = request.header(reqwest::header::RANGE, range); }
+        let mut response = request.send().map_err(transport_error)?;
+        let status = response.status().as_u16();
+        if status != 200 && !(range.is_some() && status == 206) {
+            return Err(Failure::new("http_error", "The server rejected the request.", 3).status(status));
+        }
+        let content_range = response.headers().get(reqwest::header::CONTENT_RANGE)
+            .map(|value| value.to_str().map(str::to_owned).map_err(|_| invalid().status(status))).transpose()?;
+        if status == 206 && content_range.is_none() { return Err(invalid().status(status)); }
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut response, &mut text).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData { invalid().status(status) }
+            else { Failure::new("transport_error", "The response body could not be read.", 3).status(status) }
+        })?;
+        Ok((text, status, content_range))
+    }
+    fn put(&self, url: Url, account: &Account, body: &Value) -> PostResult {
+        let request = match self.authorize(self.client.put(url.clone()), &url, account) {
+            Ok(request) => request,
+            Err(_) => return PostResult { status: None, error: Some("request"), resource: None },
+        };
+        let response = match request.header(ACCEPT, "application/json").json(body).send() {
+            Ok(response) => response,
+            Err(error) => return PostResult { status: None, error: Some(post_transport_code(&error)), resource: None },
+        };
+        let status = Some(response.status().as_u16());
+        if status != Some(200) { return PostResult { status, error: Some("http_error"), resource: None }; }
+        let bytes = match response.bytes() {
+            Ok(bytes) => bytes,
+            Err(error) => return PostResult { status, error: Some(post_transport_code(&error)), resource: None },
+        };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(value) if positive_id(&value).is_some() => PostResult { status, error: None, resource: Some(value) },
+            _ => PostResult { status, error: Some("invalid_response"), resource: None },
+        }
+    }
     fn post(&self, url: Url, account: &Account, body: &Value) -> PostResult {
         let request = match self.authorize(self.client.post(url.clone()), &url, account) {
             Ok(request) => request,
             Err(_) => return PostResult { status: None, error: Some("request"), resource: None },
         };
-        let response = match request.json(body).send() {
+        let response = match request.header(ACCEPT, "application/json").json(body).send() {
             Ok(response) => response,
             Err(error) => return PostResult { status: None, error: Some(post_transport_code(&error)), resource: None },
         };
@@ -175,21 +201,39 @@ fn get_pr(transport: &Transport, account: &Account, workspace: &str, repo: &str,
     valid_pr(&value, id)?;
     Ok(value)
 }
-fn name(command: &PrCommand) -> &'static str {
-    match command {
-        PrCommand::Get { .. } => "bitbucket.pr.get",
-        PrCommand::Comments { .. } => "bitbucket.pr.comments",
-        PrCommand::Create { .. } => "bitbucket.pr.create",
-        PrCommand::Reply { .. } => "bitbucket.pr.reply",
-    }
+fn name(command: &PrCommand) -> &'static str { command.operation() }
+
+pub struct Prepared { command: BitbucketCommand }
+
+pub fn prepare(mut command: BitbucketCommand) -> Result<Prepared, Failure> {
+    operations::prepare(&mut command)?;
+    Ok(Prepared { command })
 }
-pub fn run(command: &PrCommand, account: Account) -> Outcome {
+
+pub fn dispatch(prepared: Prepared, account: Account) -> Outcome {
     match Transport::new() {
-        Ok(transport) => run_with(command, &account, &transport),
-        Err(error) => Outcome::failure(Some(name(command)), error, None),
+        Ok(transport) => dispatch_with(&prepared, &account, &transport),
+        Err(error) => Outcome::failure(Some(prepared.command.operation()), error, None),
     }
 }
+
+fn dispatch_with(prepared: &Prepared, account: &Account, transport: &Transport) -> Outcome {
+    match &prepared.command {
+        BitbucketCommand::Pr { command: command @ (PrCommand::Get { .. } | PrCommand::Comments { .. }
+            | PrCommand::Create { .. } | PrCommand::Reply { .. }) } => run_legacy(command, account, transport),
+        command => operations::run(command, account, transport)
+            .unwrap_or_else(|error| Outcome::failure(Some(command.operation()), error, None)),
+    }
+}
+
+#[cfg(test)]
 fn run_with(command: &PrCommand, account: &Account, transport: &Transport) -> Outcome {
+    match prepare(BitbucketCommand::Pr { command: command.clone() }) {
+        Ok(prepared) => dispatch_with(&prepared, account, transport),
+        Err(error) => Outcome::failure(Some(command.operation()), error, None),
+    }
+}
+fn run_legacy(command: &PrCommand, account: &Account, transport: &Transport) -> Outcome {
     let result = (|| {
         validate(command)?;
         match command {
@@ -207,8 +251,7 @@ fn run_with(command: &PrCommand, account: &Account, transport: &Transport) -> Ou
                 }
                 Ok(Outcome::success(name(command), value))
             }
-            PrCommand::Create { workspace, repo, source, destination, title, description, description_file, reviewer, draft, close_source_branch, execute } => {
-                let description = load_text(description.as_deref(), description_file.as_deref(), false)?;
+            PrCommand::Create { workspace, repo, source, destination, title, description, reviewer, draft, close_source_branch, execute, .. } => {
                 let mut body = json!({"title":title,"source":{"branch":{"name":source}},
                     "destination":{"branch":{"name":destination}},
                     "draft":draft,"close_source_branch":close_source_branch});
@@ -231,8 +274,8 @@ fn run_with(command: &PrCommand, account: &Account, transport: &Transport) -> Ou
                 let data = write_data(*execute, workspace, repo, None, None, body, preflight);
                 finish_write(command, account, transport, data, transport.endpoint(workspace, repo, &["pullrequests"]))
             }
-            PrCommand::Reply { workspace, repo, pr_id, parent_id, content, content_file, execute } => {
-                let content = load_text(content.as_deref(), content_file.as_deref(), true)?.expect("required text");
+            PrCommand::Reply { workspace, repo, pr_id, parent_id, content, execute, .. } => {
+                let content = content.as_ref().expect("prepared required text");
                 let pr = get_pr(transport, account, workspace, repo, *pr_id)?;
                 let parent = transport.get(transport.endpoint(workspace, repo,
                     &["pullrequests", &pr_id.to_string(), "comments", &parent_id.to_string()]), account)?;
@@ -246,6 +289,7 @@ fn run_with(command: &PrCommand, account: &Account, transport: &Transport) -> Ou
                 finish_write(command, account, transport, data,
                     transport.endpoint(workspace, repo, &["pullrequests", &pr_id.to_string(), "comments"]))
             }
+            _ => unreachable!("legacy command"),
         }
     })();
     result.unwrap_or_else(|error| Outcome::failure(Some(name(command)), error, None))

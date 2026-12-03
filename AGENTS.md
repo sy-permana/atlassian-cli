@@ -9,27 +9,34 @@ files relevant to the task, not the entire repository. For usage, see
 
 | Task | Read/change | Focused tests |
 | --- | --- | --- |
-| Arguments, help, executable identity | `Cargo.toml`, `src/cli.rs`, `src/main.rs` | `tests/cli.rs` |
-| Catalog, operation contracts, examples | `src/discovery.rs`, `src/cli.rs`, `src/lib.rs` | `tests/cli.rs`, `src/tests/mod.rs` |
-| Configuration, saved credentials, login or input validation | `src/config.rs`, `src/credentials.rs`, `src/auth.rs`, runner ordering in `src/lib.rs` | Inline config/storage tests, `src/tests/mod.rs`, `tests/auth.rs` |
-| HTTP, authentication, tenant discovery | `src/http.rs` | `src/tests/mod.rs` |
-| Jira reads or transition workflow | `src/jira.rs` | `src/tests/mod.rs` |
-| Bitbucket PR reads, comments, create or reply | `src/bitbucket.rs`, `src/bitbucket/tests.rs`, `src/cli.rs`, account resolution in `src/config.rs` | `cargo test --locked --lib bitbucket::`, `tests/cli.rs` |
-| JSON envelopes, human rendering or failure semantics | `src/output.rs`, `src/human.rs`, `src/main.rs`, callers in `src/jira.rs` and `src/bitbucket.rs` | Inline renderer tests, `tests/cli.rs`, `tests/auth.rs`, affected workflow tests |
+| Arguments, help, executable identity | `Cargo.toml`, `src/cli.rs`, product `cli.rs` modules, `src/main.rs` | `tests/cli.rs` |
+| Catalog, operation contracts, examples | `src/discovery.rs`, product `discovery.rs` and CLI modules | `tests/cli.rs` |
+| Configuration, saved credentials, login or input validation | `src/config.rs`, `src/credentials.rs`, `src/auth.rs`, `src/input.rs`, product `prepare`, runner ordering in `src/lib.rs` | Inline config/storage/input tests, `tests/auth.rs`, affected product tests |
+| HTTP, authentication, tenant discovery | `src/http.rs`; Bitbucket transport in `src/bitbucket.rs` | Affected product tests and `src/tests/mod.rs` |
+| Jira issues, metadata, comments or transitions | `src/jira.rs`, `src/jira/` | `cargo test --locked --lib jira::`, legacy callers in `src/tests/mod.rs` |
+| Bitbucket repositories, branches, PRs, comments or pipelines | `src/bitbucket.rs`, `src/bitbucket/` | `cargo test --locked --lib bitbucket::` |
+| Confluence spaces, search, pages or comments | `src/confluence.rs`, `src/confluence/` | `cargo test --locked --lib confluence::` |
+| JSON envelopes, human rendering or failure semantics | `src/output.rs`, `src/human.rs`, affected workflows | Inline renderer tests, `tests/cli.rs`, affected product tests |
 
 ## Boundaries
 
-- Implemented product operations: Jira issue get, transitions and simple status
-  changes; Bitbucket Cloud PR get, paginated comments, same-repository PR creation
-  and replies to existing comments. No Confluence, Jira issue create/edit/comment,
-  fork PRs, generic HTTP passthrough, or screen/field transition support.
+- Implemented product operations cover essential Jira issues/search/metadata/users/
+  comments/transitions; Bitbucket repositories/branches/PRs/comments and read-only
+  pipelines; Confluence spaces/search/pages/footer and inline comments.
+  No delete/approve/merge commands, Jira Agile management, fork PR creation,
+  pipeline trigger/stop, generic HTTP passthrough, or screen/field transition support.
   Do not advertise placeholders.
-- Discovery lists only product operations. `tools describe` accepts names from
-  that catalog and returns the selected contract, not a live permission check.
-- Keep operation summaries in `src/discovery.rs` shared by list and describe.
-  When changing a contract, update its metadata, affected callers and assertions.
-- `main` parses and prints; `lib::run` routes discovery before configuration or
-  HTTP construction. Product argument validation happens before credentials/network.
+- Product command enums and extended operation contracts live with their product,
+  not in the root CLI. Discovery lists only implemented product operations;
+  `tools describe` uses catalog names and is not a live permission check.
+- Keep catalog summaries shared with describe. When changing a contract, update
+  its metadata, affected callers and existing assertions.
+- `main` parses and prints; `lib::run` handles discovery before configuration or
+  HTTP construction. Product `prepare` validates and caches explicit files once
+  before credential resolution/network. Never reread a file while executing.
+- Preserve native Jira ADF and Confluence storage/ADF. Do not silently convert
+  Markdown into a native rich-text representation. Field/create metadata, account
+  identifiers, comment parent/type and version expectations are caller-visible.
 
 ## Safety invariants
 
@@ -45,8 +52,8 @@ files relevant to the task, not the entire repository. For usage, see
   Tokens are plaintext on disk: Unix directory 0700/file 0600, no symlinks.
   Login is local-only, terminal-only and atomically replaces validated credentials.
   Bitbucket resolves email/token without requiring or validating the Jira site.
-  It uses Basic auth only on individual api.bitbucket.org requests; Jira auth
-  remains scoped to api.atlassian.com. No app-password or broader-token fallback.
+  It uses Basic auth only on individual api.bitbucket.org requests; Jira and
+  Confluence auth remain scoped to api.atlassian.com. No broader-token fallback.
 - HTTPS, certificate verification, origin-scoped per-request authentication,
   no redirects, no retries, ten-second request timeout. Loopback origins and
   shorter timeouts are test-only, not production overrides.
@@ -59,6 +66,18 @@ files relevant to the task, not the entire repository. For usage, see
   resource ID permits one constructed readback GET; never follow Location or
   provider links. Unknown created IDs stay unreconciled, never searched/retried.
   Success requires matching contents, not just an observed resource.
+- New writes use method-neutral write_* observations; existing transition and PR
+  creation/reply contracts retain post_*. Exactly one POST/PUT; no delete methods.
+  Known-ID updates get one readback even after failed/uncertain writes, but an
+  observed match after a failed write is not verified success. New-resource writes
+  require a documented successful response with a usable ID before readback.
+- Confluence page updates require a fresh matching expected version and request
+  version+1; never force, retry, silently move a page or change its space. Inline
+  comment creation requires explicit selection/occurrence metadata. Replies bind
+  to their observed footer/inline parent and page.
+- PR diffs use constructed repository hash-comparison endpoints, not redirecting
+  PR links. Pipeline logs may use an explicit byte range and preserve partial
+  metadata. Redirecting logs fail closed; do not fetch signed/storage response URLs.
 - Comment reads return one page, preserving provider pagination/thread/deletion
   metadata. Never silently imply all pages were fetched or follow response links.
 - Exit 4 preserves independent POST/readback observations: never auto-retry,

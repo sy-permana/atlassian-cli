@@ -34,13 +34,8 @@ fn catalog_is_offline_with_closed_stdin_and_no_credentials() {
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert!(!tool["usage"].as_str().unwrap().is_empty());
-        if ["jira.issue.transition", "bitbucket.pr.create", "bitbucket.pr.reply"].contains(&tool["name"].as_str().unwrap()) {
-            assert_eq!(tool["effect"],"write"); assert_eq!(tool["requires_execute"],true);
-            if tool["name"] == "jira.issue.transition" {
-                let description = tool["description"].as_str().unwrap().to_ascii_lowercase();
-                assert!(description.contains("fieldless")); assert!(description.contains("screenless"));
-            }
-        } else { assert_eq!(tool["effect"],"read"); assert_eq!(tool["requires_execute"],false); }
+        assert!(matches!(tool["effect"].as_str(), Some("read" | "write")));
+        assert_eq!(tool["requires_execute"], tool["effect"] == "write");
     }
 }
 
@@ -66,7 +61,7 @@ fn malformed_commands_return_json_without_echoing_submitted_values() {
 
 #[test]
 fn unknown_top_level_command_has_null_operation() {
-    let output = invoke(&["confluence"]);
+    let output = invoke(&["unknown-service"]);
     let value = json_output(&output); assert_eq!(output.status.code(),Some(2));
     assert!(value["command"].is_null());
 }
@@ -124,7 +119,7 @@ fn explicit_help_explains_preview_execution_and_credential_environment() {
     let output = invoke(&["--help"]); assert!(output.status.success()); assert!(output.stderr.is_empty());
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("jira")); assert!(help.contains("tools"));
-    assert!(!help.contains("confluence")); assert!(help.contains("bitbucket"));
+    assert!(help.contains("confluence")); assert!(help.contains("bitbucket"));
 }
 
 #[test]
@@ -170,7 +165,7 @@ fn each_catalog_operation_has_a_complete_offline_description() {
 fn descriptions_reject_unknown_and_missing_names_without_echoing_input() {
     for args in [
         vec!["tools", "describe", "private-operation-marker"],
-        vec!["tools", "describe", "confluence.page.get"],
+        vec!["tools", "describe", "confluence.page.delete"],
         vec!["tools", "describe", "bitbucket.pull-request.get"],
         vec!["tools", "describe"],
     ] {
@@ -389,5 +384,25 @@ fn bitbucket_descriptions_match_the_command_parser_and_document_write_recovery()
             assert_eq!(data["semantics"]["execute"]["success_http_status"], 201);
             assert!(data["semantics"]["recovery"].as_str().unwrap().contains("no search or automatic resend"));
         }
+    }
+}
+
+#[test]
+fn destructive_and_unrequested_execution_commands_are_not_exposed() {
+    for args in [
+        vec!["jira", "issue", "delete", "TEST-1"],
+        vec!["jira", "comment", "delete", "TEST-1", "1"],
+        vec!["bitbucket", "repo", "delete", "workspace", "repo"],
+        vec!["bitbucket", "pr", "delete", "workspace", "repo", "42"],
+        vec!["bitbucket", "pr", "approve", "workspace", "repo", "42"],
+        vec!["bitbucket", "pr", "merge", "workspace", "repo", "42"],
+        vec!["bitbucket", "pipeline", "run", "workspace", "repo"],
+        vec!["bitbucket", "pipeline", "stop", "workspace", "repo", "1"],
+        vec!["confluence", "page", "delete", "100"],
+        vec!["confluence", "comment", "delete", "200"],
+    ] {
+        let output = invoke(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(json_output(&output)["error"]["code"], "invalid_arguments");
     }
 }
