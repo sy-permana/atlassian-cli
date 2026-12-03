@@ -21,8 +21,11 @@ pub(crate) fn render(outcome: &Outcome, output: &mut impl Write) -> io::Result<(
         Some("jira.issue.get") => issue(output, data),
         Some("jira.issue.transitions") => transitions(output, data),
         Some("jira.issue.transition") => transition(output, data),
+        Some("bitbucket.pr.get") => pull_request(output, data),
+        Some("bitbucket.pr.comments") => comments(output, data),
+        Some("bitbucket.pr.create" | "bitbucket.pr.reply") => bitbucket_write(output, data),
         Some("tools.list") => {
-            writeln!(output, "Available Jira operations")?;
+            writeln!(output, "Available product operations")?;
             if let Some(tools) = data["tools"].as_array() {
                 for tool in tools {
                     writeln!(output)?;
@@ -184,6 +187,108 @@ fn transition(output: &mut impl Write, data: &Value) -> io::Result<()> {
     row(output, "Verified", &data["verified"])
 }
 
+fn prose(output: &mut impl Write, value: &Value) -> io::Result<()> {
+    if let Some(value) = value.as_str() {
+        if value.is_empty() { return writeln!(output, "  (empty)"); }
+        for line in value.split('\n') {
+            write!(output, "  ")?;
+            text(output, line)?;
+            writeln!(output)?;
+        }
+        Ok(())
+    } else {
+        write!(output, "  ")?;
+        scalar(output, value)?;
+        writeln!(output)
+    }
+}
+
+fn pull_request(output: &mut impl Write, data: &Value) -> io::Result<()> {
+    write!(output, "PR #")?; scalar(output, &data["id"])?;
+    write!(output, "  ")?; text(output, string(&data["title"]))?; writeln!(output)?;
+    row(output, "State", &data["state"])?;
+    row(output, "Author", &data["author"]["display_name"])?;
+    row(output, "URL", &data["links"]["html"]["href"])?;
+    row(output, "Source", &data["source"]["branch"]["name"])?;
+    row(output, "Destination", &data["destination"]["branch"]["name"])?;
+    if let Some(reviewers) = data["reviewers"].as_array() {
+        writeln!(output, "Reviewers:")?;
+        if reviewers.is_empty() { writeln!(output, "  (none)")?; }
+        for reviewer in reviewers {
+            write!(output, "  ")?; text(output, string(&reviewer["display_name"]))?;
+            write!(output, "  ")?; scalar(output, &reviewer["uuid"])?; writeln!(output)?;
+        }
+    }
+    if data.get("draft").is_some() { row(output, "Draft", &data["draft"])?; }
+    writeln!(output, "Description:")?;
+    prose(output, &data["description"])
+}
+
+fn comment(output: &mut impl Write, data: &Value) -> io::Result<()> {
+    write!(output, "Comment #")?; scalar(output, &data["id"])?; writeln!(output)?;
+    row(output, "  Author", &data["user"]["display_name"])?;
+    if data["parent"]["id"].is_number() { row(output, "  Reply to", &data["parent"]["id"])?; }
+    if data["inline"].is_object() {
+        writeln!(output, "  Inline:")?;
+        tree(output, &data["inline"], 4)?;
+    }
+    if data["deleted"] == true {
+        writeln!(output, "  (deleted)")
+    } else {
+        prose(output, &data["content"]["raw"])
+    }
+}
+
+fn comments(output: &mut impl Write, data: &Value) -> io::Result<()> {
+    writeln!(output, "Pull request comments (one page)")?;
+    for (key, label) in [("page", "Page"), ("pagelen", "Page size"), ("size", "Total")] {
+        if data.get(key).is_some() { row(output, label, &data[key])?; }
+    }
+    if let Some(entries) = data["values"].as_array() {
+        if entries.is_empty() { writeln!(output, "No comments on this page.")?; }
+        for entry in entries {
+            writeln!(output)?;
+            comment(output, entry)?;
+        }
+    }
+    if data["next"].is_string() {
+        writeln!(output, "\nMore comments available; request the next page with --page.")?;
+        row(output, "Next", &data["next"])?;
+    }
+    Ok(())
+}
+
+fn bitbucket_write(output: &mut impl Write, data: &Value) -> io::Result<()> {
+    writeln!(output, "{}", if data["mode"] == "preview" {
+        "Preview only; no write attempted."
+    } else if data["verified"] == true {
+        "Creation verified."
+    } else {
+        "Write not verified. Do not retry automatically."
+    })?;
+    row(output, "Workspace", &data["workspace"])?;
+    row(output, "Repository", &data["repo"])?;
+    if !data["pr_id"].is_null() { row(output, "PR", &data["pr_id"])?; }
+    if !data["parent_id"].is_null() {
+        writeln!(output, "Parent context:")?;
+        comment(output, &data["preflight"]["parent"])?;
+    } else {
+        row(output, "Observed source commit", &data["preflight"]["source"]["target"]["hash"])?;
+        row(output, "Observed destination commit", &data["preflight"]["destination"]["target"]["hash"])?;
+    }
+    writeln!(output, "Request body:")?;
+    tree(output, &data["body"], 2)?;
+    row(output, "POST attempted", &data["post_attempted"])?;
+    if data["post_attempted"] == true {
+        row(output, "POST HTTP status", &data["post_http_status"])?;
+        row(output, "POST error", &data["post_error"])?;
+        row(output, "Readback HTTP status", &data["verification_http_status"])?;
+        row(output, "Readback error", &data["verification_error"])?;
+        row(output, "Observed resource ID", &data["after"]["id"])?;
+    }
+    row(output, "Verified", &data["verified"])
+}
+
 fn indent(output: &mut impl Write, depth: usize) -> io::Result<()> {
     for _ in 0..depth { write!(output, " ")?; }
     Ok(())
@@ -321,6 +426,60 @@ mod tests {
             })));
             assert!(output.contains("Remote access: not checked"));
             assert!(!output.contains("private-secret-marker"));
+        }
+    }
+
+    #[test]
+    fn bitbucket_pr_renders_description_branches_and_reviewers_safely() {
+        let output = display(&Outcome::success("bitbucket.pr.get", json!({
+            "id":42,"title":"Example PR","state":"OPEN","description":"First line\nState: forged\u{1b}[2J",
+            "author":{"display_name":"Example author"},"reviewers":[{"display_name":"Reviewer","uuid":"{example-uuid}"}],
+            "source":{"branch":{"name":"feature/example"}},"destination":{"branch":{"name":"main"}},
+            "links":{"html":{"href":"https://bitbucket.org/example/repo/pull-requests/42"},"self":{"href":"private-api-metadata"}}
+        })));
+        for expected in ["PR #42", "Example author", "feature/example", "main", "Reviewer", "{example-uuid}", "  First line\n  State: forged\\u{1b}[2J"] {
+            assert!(output.contains(expected), "missing {expected}: {output}");
+        }
+        assert!(!output.contains('\u{1b}'));
+        assert!(!output.contains("private-api-metadata"));
+    }
+
+    #[test]
+    fn bitbucket_comments_show_thread_context_deletions_empty_pages_and_pagination() {
+        let output = display(&Outcome::success("bitbucket.pr.comments", json!({
+            "page":1,"pagelen":100,"next":"https://api.bitbucket.org/example?page=2","values":[
+                {"id":7,"deleted":false,"user":{"display_name":"Reviewer"},"content":{"raw":"Please adjust\nthis."},"inline":{"path":"src/example.rs","to":12}},
+                {"id":8,"deleted":false,"parent":{"id":7},"content":{"raw":"Done."}},
+                {"id":9,"deleted":true,"content":{"raw":"stale-deleted-content"}}
+            ]
+        })));
+        for expected in ["Comment #7", "Reviewer", "src/example.rs", "to: 12", "Reply to: 7", "  Please adjust\n  this.", "(deleted)", "More comments available", "--page"] {
+            assert!(output.contains(expected), "missing {expected}: {output}");
+        }
+        assert!(!output.contains("stale-deleted-content"));
+        let empty = display(&Outcome::success("bitbucket.pr.comments", json!({"values":[]})));
+        assert!(empty.contains("No comments on this page."));
+        assert!(!empty.contains("More comments available"));
+    }
+
+    #[test]
+    fn bitbucket_write_views_keep_preview_and_uncertain_post_distinct() {
+        for operation in ["bitbucket.pr.create", "bitbucket.pr.reply"] {
+            let description = crate::discovery::describe(operation).unwrap();
+            let mut value = description["examples"][0]["output"].clone();
+            let preview = display(&Outcome { exit_code: 0, value: value.clone() });
+            assert!(preview.contains("Preview only; no write attempted."));
+            assert!(preview.contains("Verified: false"));
+            value["ok"] = json!(false);
+            value["error"] = json!({"code":"write_not_verified","message":"The attempted write was not verified.","http_status":null});
+            value["data"]["mode"] = json!("execute");
+            value["data"]["post_attempted"] = json!(true);
+            value["data"]["post_error"] = json!("timeout");
+            let output = display(&Outcome { exit_code: 4, value });
+            for expected in ["Error [write_not_verified]", "Do not retry automatically", "POST error: timeout", "Observed resource ID: (not set)", "Verified: false"] {
+                assert!(output.contains(expected), "missing {expected}: {output}");
+            }
+            assert!(!output.contains("Creation verified."));
         }
     }
 }

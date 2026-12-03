@@ -2,11 +2,12 @@
 
 A personal, **unofficial** Rust CLI for named Atlassian Cloud operations. Not an
 Atlassian product or affiliated with or endorsed by Atlassian. JSON-first,
-direct REST; no MCP, Python runtime, or generic HTTP passthrough. Jira commands
+direct REST; no MCP, Python runtime, or generic HTTP passthrough. Product commands
 are noninteractive; one-time credential setup is interactive.
 
-Currently supports Jira issue reads, transition discovery and simple
-screenless/fieldless status changes. Confluence and Bitbucket are not implemented.
+Supports Jira issue reads and simple screenless/fieldless status changes, plus
+Bitbucket Cloud PR details, comments, creation and threaded replies. Confluence
+is not implemented.
 The executable is `atl`; the Cargo package remains `atlassian-cli`.
 
 ## Install
@@ -40,7 +41,7 @@ Credentials are configured separately below. Coding agents: start with
 
 ## Discover before calling
 
-`atl tools list` returns the three product operations. `atl tools describe
+`atl tools list` returns implemented product operations. `atl tools describe
 <OPERATION>` returns one operation's arguments, defaults, validation rules,
 configuration, output shape, errors, safety semantics and synthetic examples.
 Both are offline, need no credentials, and work outside this repository.
@@ -49,6 +50,9 @@ Both are offline, need no credentials, and work outside this repository.
 atl tools describe jira.issue.get
 atl tools describe jira.issue.transitions
 atl tools describe jira.issue.transition
+atl tools describe bitbucket.pr.get
+atl tools describe bitbucket.pr.create
+atl tools describe bitbucket.pr.reply
 ```
 
 Use names from the catalog. Unknown names fail with exit 2; discovery does not
@@ -115,6 +119,11 @@ URLs. Default fields are `summary,status`; `--fields` replaces that selection.
 Returned provider fields, canonical keys and nulls are preserved. Successful output
 can contain private content: handle it accordingly.
 
+Bitbucket uses the same effective account email and API token, but does not require
+or use `ATLASSIAN_SITE`/`--site` and does not perform Jira tenant discovery. The token
+must authorize Bitbucket operations; a token that works for Jira is not proof of
+Bitbucket access. There is no app-password fallback or automatic scope escalation.
+
 ## Safe status changes
 
 Read current status and available transition metadata first. Substitute IDs from
@@ -136,6 +145,64 @@ verified only if POST is 2xx and readback observes the target. There is no atomi
 compare-and-swap; concurrent changes can race with preflight. `--execute` is an
 accident guard, not an authorization boundary or organizational policy approval.
 
+## Bitbucket pull requests
+
+Pass workspace, repository slug and numeric PR ID separately, not a browser URL:
+
+```sh
+atl --human bitbucket pr get example-workspace example-repo 42
+atl --human bitbucket pr comments example-workspace example-repo 42
+atl bitbucket pr comments example-workspace example-repo 42 --page 2 --pagelen 100
+```
+
+PR reads preserve the full provider object, including Markdown description,
+state, author, source/destination branches and reviewers. Comments include root
+and inline comments, replies, parent IDs, file/line context and deleted entries.
+Each call returns **one page**, defaulting to page 1 with page size 100 (maximum
+100). JSON preserves pagination metadata; human output warns when `next` exists.
+Request subsequent pages explicitly with `--page`; returned links are never followed.
+
+Create a same-repository PR, preview first:
+
+```sh
+atl --human bitbucket pr create example-workspace example-repo \
+  --source feature/example --destination main --title "Example change" \
+  --description-file pr-description.md --reviewer '{reviewer-uuid}' --draft
+```
+
+Use an actual reviewer UUID from PR/repository context, or omit `--reviewer`; repeat
+it for multiple reviewers. `--description TEXT` is an alternative to the UTF-8
+Markdown file. Both branches must exist and differ. Fork PRs are not supported.
+`--close-source-branch` explicitly requests source-branch deletion on merge;
+the default is false. Preview reads branch tips but does not atomically pin them.
+
+Reply to a comment ID returned by `comments`, not to the PR ID:
+
+```sh
+atl --human bitbucket pr reply example-workspace example-repo 42 \
+  --parent-id 7 --content-file reply.md
+```
+
+Use exactly one of `--content TEXT` or `--content-file PATH`. The parent must exist
+in that PR and not be deleted; replies inherit their parent's thread/inline
+context. File contents are read as UTF-8 once before network access, never executed.
+
+Both commands above are **read-only previews**. After approval for the exact
+target and content, repeat with `--execute`. Execution rechecks branches or
+PR/parent state, sends exactly one POST, and verifies the returned resource ID with
+one GET. Verified success requires HTTP 201 plus matching readback content.
+If a timeout or malformed response leaves the created ID unknown, there is no
+safe readback: exit 4 retains the observations and never searches, retries or
+deletes anything automatically. Reconcile with the repository/PR before retrying.
+
+API token scopes: PR reads and replies use `read:pullrequest:bitbucket`; PR
+creation additionally needs `write:pullrequest:bitbucket` and
+`read:repository:bitbucket` for branch preflight. These follow the documented
+[PR endpoints](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/)
+and [branch endpoint](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-refs/#api-repositories-workspace-repo-slug-refs-branches-name-get).
+Respect account and organizational restrictions; do not broaden credentials to
+bypass a denial.
+
 ## Results and recovery
 
 JSON remains the default in terminals and pipes. Add global `--human` before or
@@ -148,9 +215,10 @@ atl --human jira issue get TEST-1
 atl jira issue transitions TEST-1 --human
 ```
 
-The human view summarizes selected issue fields and omits API metadata. It shows
-transition restrictions and independent POST/readback outcomes, including uncertain
-writes; it never prints auth tokens. Provider-supplied terminal controls are escaped.
+The human view summarizes selected issue/PR fields and omits API metadata. It
+shows comment threads, inline locations, pagination, transition restrictions and
+independent POST/readback outcomes, including uncertain writes; it never prints
+auth tokens. Provider-supplied terminal controls are escaped.
 It is a display format, not a stable machine contract: agents should use default
 JSON. The flag changes neither API requests, write safeguards nor exit codes.
 
@@ -176,10 +244,11 @@ as needed; do not automatically resend, roll back, comment, or edit other fields
 `tools describe jira.issue.transition` includes a complete synthetic exit-4 example.
 
 Each Jira invocation resolves its tenant once without authentication, then sends
-Basic authentication only to `https://api.atlassian.com`. TLS verification stays
-on; redirects and all automatic retries are disabled; each request times out after
-ten seconds. Access success does not establish policy approval; do not bypass a
-denial or broaden credentials.
+Basic authentication only to `https://api.atlassian.com`. Bitbucket sends Basic
+authentication only to `https://api.bitbucket.org`, without tenant discovery.
+Both keep TLS verification on, disable redirects and all automatic retries, and
+time out each request after ten seconds. Access success does not establish policy
+approval; do not bypass a denial or broaden credentials.
 
 ## Development checks
 
@@ -189,5 +258,5 @@ cargo test --locked --test cli
 cargo test --locked --test auth
 ```
 
-Tests use local HTTP fixtures and synthetic credentials, not live Jira writes.
+Tests use local HTTP fixtures and synthetic credentials, not live provider writes.
 See [AGENTS.md](AGENTS.md) for task-to-file routing and safety constraints.
