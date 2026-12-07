@@ -3,7 +3,7 @@
 A personal, **unofficial** Rust CLI for named Atlassian Cloud operations. Not an
 Atlassian product or affiliated with or endorsed by Atlassian. JSON-first,
 direct REST; no MCP, Python runtime, or generic HTTP passthrough. Product commands
-are noninteractive; one-time credential setup is interactive.
+are noninteractive; credential setup and the optional skill picker are interactive.
 
 Essential automation coverage:
 
@@ -46,6 +46,57 @@ export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 Rust/Cargo is needed to build and install, not to run the installed binary.
 Credentials are configured separately below. Coding agents: start with
 [AGENTS.md](AGENTS.md).
+
+### Install the agent skill
+
+Install the bundled `atl` skill for one or more agents, at user level across
+projects:
+
+```sh
+atl skills install --claude-code --codex
+atl skills install --antigravity --omp --pi --opencode
+atl skills install --agy                 # visible alias for --antigravity
+atl skills install --all
+atl skills install                      # interactive checkbox picker
+```
+
+Target flags are combinable. Without target flags, both stdin and stderr must be
+terminals: use arrows to move, Space to toggle, Enter to install, or Esc/q to
+cancel. Prompts go to stderr; stdout is one JSON result envelope. Global `--human`
+is available for readable results.
+
+| Agent (official skill documentation) | Default user-level file |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/atl/SKILL.md` |
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `~/.agents/skills/atl/SKILL.md` |
+| [Antigravity](https://antigravity.google/docs/skills) | `~/.gemini/config/skills/atl/SKILL.md` |
+| [OMP](https://github.com/can1357/oh-my-pi/blob/main/docs/skills.md) | `~/.omp/agent/skills/atl/SKILL.md` |
+| [Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md) | `~/.pi/agent/skills/atl/SKILL.md` |
+| [OpenCode](https://opencode.ai/docs/skills/) | `~/.config/opencode/skills/atl/SKILL.md` |
+
+The installer honors `CLAUDE_CONFIG_DIR` for Claude Code and
+`PI_CODING_AGENT_DIR` for Pi as their configuration roots, and `XDG_CONFIG_HOME`
+for OpenCode (adding `opencode/skills`). OMP targets the default profile's root;
+custom profiles or custom skill directories may require a manual installation.
+
+Codex uses the shared `~/.agents/skills` directory. Other agents that discover
+compatible skill directories may also see the skill; target selection controls
+where files are written, not which agents are permitted to load them.
+
+Installation is offline: `skills/atl/SKILL.md` is embedded in the binary, with no
+authentication, network requests, or dependency downloads. The skill follows the
+installed binary's version; rerun the installer after upgrading `atl`.
+An identical existing file is unchanged. A different regular `SKILL.md` conflicts
+unless you add `--force`, which replaces that file only. Symlinked configuration
+or skill directories and `SKILL.md` files are rejected, even with `--force`;
+neighboring files are never deleted. All selected destinations are preflighted before writes;
+an I/O failure during installation can still leave partial results, reported in
+the output.
+
+This command installs instructions, not an agent or permission grant. It does not
+launch agents automatically. Local installer tests verify installation behavior,
+not that each agent actually discovered or loaded the skill; check that in your
+agent's own skill interface.
 
 ## Discover before calling
 
@@ -296,8 +347,9 @@ status as well as JSON `ok` or the human error.
 
 | Exit | Meaning | Action |
 | --- | --- | --- |
-| 0 | Read, preview, observed-state noop, or verified execution succeeded | Inspect `mode`, `write_attempted`/`post_attempted`, and `verified` for writes |
-| 2 | Invalid arguments/configuration or failed preconditions; no write attempted | Correct input or reread current state |
+| 0 | Command succeeded, including skill installation or picker cancellation | For product writes, inspect `mode`, `write_attempted`/`post_attempted`, and `verified` |
+| 1 | Output or local skill-installation I/O failure | Inspect any reported partial installation; completed files are not rolled back |
+| 2 | Invalid arguments/configuration or failed preconditions; no remote write attempted | Correct input or reread current state |
 | 3 | HTTP, transport or malformed-response failure before a write attempt | Inspect the safe error; do not infer an organization-wide API restriction |
 | 4 | A write was attempted but not verified | **Never automatically retry**; inspect write and readback observations separately |
 

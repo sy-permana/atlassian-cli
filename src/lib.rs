@@ -10,6 +10,7 @@ mod human;
 mod input;
 pub mod jira;
 pub mod output;
+pub mod skills;
 
 use cli::{Cli, Command, ToolsCommand};
 use config::{Account, Config, Environment};
@@ -26,6 +27,7 @@ pub fn run(cli: Cli, env: Environment) -> Outcome {
             }
         }
         Command::Auth { command } => auth::run(command, cli.site, cli.email, &env),
+        Command::Skills { command } => skills::run(command),
         Command::Bitbucket { command } => {
             let result = bitbucket::prepare(command).and_then(|prepared| {
                 Account::resolve(cli.email, &env).map(|account| (prepared, account))
