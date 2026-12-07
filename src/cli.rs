@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
-use crate::{bitbucket::cli::BitbucketCommand, confluence::cli::ConfluenceCommand, jira::cli::JiraCommand};
+use crate::{bitbucket::cli::BitbucketCommand, confluence::cli::ConfluenceCommand, jira::cli::JiraCommand, skills::SkillsCommand};
 
-pub(crate) const CREDENTIAL_HELP: &str = "Credentials: run atl auth login once to save private credentials. Precedence: --site/--email flags, then ATLASSIAN_SITE/ATLASSIAN_EMAIL/ATLASSIAN_API_TOKEN, then the saved credentials.env. Jira and Confluence use the configured Atlassian site. Bitbucket uses the same email/token but not the site. Token is never a flag. ATL_CONFIG_DIR overrides the user configuration directory (absolute path). Product commands never prompt. Writes are read-only previews unless --execute is explicitly supplied.";
+pub(crate) const CREDENTIAL_HELP: &str = "Credentials: run atl auth login once to save private credentials. Precedence: --site/--email flags, then ATLASSIAN_SITE/ATLASSIAN_EMAIL/ATLASSIAN_API_TOKEN, then the saved credentials.env. Jira and Confluence use the configured Atlassian site. Bitbucket uses the same email/token but not the site. Token is never a flag. ATL_CONFIG_DIR overrides the user configuration directory (absolute path). Product commands never prompt. Product writes are read-only previews unless --execute is explicitly supplied.";
 
 #[derive(Parser, Debug)]
 #[command(name = "atl", version, about = "Unofficial personal Atlassian Cloud CLI with JSON results", after_help = CREDENTIAL_HELP, color = clap::ColorChoice::Never)]
@@ -25,6 +25,11 @@ pub enum Command {
     Auth {
         #[command(subcommand)]
         command: AuthCommand,
+    },
+    /// Install the bundled atl skill for coding agents, without credentials or network access
+    Skills {
+        #[command(subcommand)]
+        command: SkillsCommand,
     },
     /// Discover implemented operations without credentials or network access
     Tools {
@@ -76,6 +81,7 @@ impl Cli {
             Command::Tools { command: ToolsCommand::Describe { .. } } => "tools.describe",
             Command::Auth { command: AuthCommand::Login } => "auth.login",
             Command::Auth { command: AuthCommand::Status } => "auth.status",
+            Command::Skills { .. } => "skills.install",
             Command::Jira { command } => command.operation(),
             Command::Bitbucket { command } => command.operation(),
             Command::Confluence { command } => command.operation(),
