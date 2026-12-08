@@ -1,6 +1,6 @@
 use std::{fs::{self, DirBuilder, Metadata}, io::{self, Write}, path::Path};
 
-use crate::{config::Config, output::Failure};
+use crate::{config::{Account, Config}, output::Failure};
 
 #[derive(Default)]
 pub(crate) struct Saved {
@@ -10,7 +10,7 @@ pub(crate) struct Saved {
 }
 
 fn storage_error() -> Failure {
-    Failure::new("configuration", "Cannot access private credentials. Use a regular credentials.env in a private directory; on Unix require directory 0700 and file 0600, with no symlinks. Check ATL_CONFIG_DIR or rerun atl auth login.", 2)
+    Failure::new("configuration", "Cannot access private credentials. Use a regular credential file in a private directory; on Unix require directory 0700 and file 0600, with no symlinks. Check ATL_CONFIG_DIR or rerun the appropriate atl auth login command.", 2)
 }
 
 fn format_error() -> Failure {
@@ -42,6 +42,17 @@ fn check_private(metadata: &Metadata, directory: bool) -> Result<(), Failure> {
 }
 
 pub(crate) fn load(path: Option<&Path>) -> Result<Saved, Failure> {
+    load_product(path, false)
+}
+
+pub(crate) fn load_bitbucket(path: Option<&Path>) -> Result<Saved, Failure> {
+    load_product(path, true)
+}
+
+fn load_product(path: Option<&Path>, bitbucket: bool) -> Result<Saved, Failure> {
+    let invalid = || if bitbucket {
+        Failure::new("configuration", "Invalid bitbucket-credentials.env. Use unique literal KEY=value lines for BITBUCKET_EMAIL and BITBUCKET_API_TOKEN, or rerun atl auth login --bitbucket.", 2)
+    } else { format_error() };
     let Some(path) = path else { return Ok(Saved::default()) };
     let directory = path.parent().ok_or_else(storage_error)?;
     let Some(directory_metadata) = metadata(directory)? else { return Ok(Saved::default()) };
@@ -52,23 +63,32 @@ pub(crate) fn load(path: Option<&Path>) -> Result<Saved, Failure> {
     let mut saved = Saved::default();
     for line in contents.lines() {
         if line.trim().is_empty() || line.trim_start().starts_with('#') { continue; }
-        let (key, value) = line.split_once('=').ok_or_else(format_error)?;
+        let (key, value) = line.split_once('=').ok_or_else(invalid)?;
         if value.trim().is_empty() || value.chars().any(char::is_control) {
-            return Err(format_error());
+            return Err(invalid());
         }
-        let setting = match key {
-            "ATLASSIAN_SITE" => &mut saved.site,
-            "ATLASSIAN_EMAIL" => &mut saved.email,
-            "ATLASSIAN_API_TOKEN" => &mut saved.token,
-            _ => return Err(format_error()),
+        let setting = match (bitbucket, key) {
+            (false, "ATLASSIAN_SITE") => &mut saved.site,
+            (false, "ATLASSIAN_EMAIL") | (true, "BITBUCKET_EMAIL") => &mut saved.email,
+            (false, "ATLASSIAN_API_TOKEN") | (true, "BITBUCKET_API_TOKEN") => &mut saved.token,
+            _ => return Err(invalid()),
         };
-        if setting.is_some() { return Err(format_error()); }
+        if setting.is_some() { return Err(invalid()); }
         *setting = Some(value.to_owned());
     }
     Ok(saved)
 }
 
 pub(crate) fn save(path: &Path, config: &Config) -> Result<(), Failure> {
+    save_with(path, |file| writeln!(file, "ATLASSIAN_SITE={}\nATLASSIAN_EMAIL={}\nATLASSIAN_API_TOKEN={}",
+        config.site, config.email, config.token))
+}
+
+pub(crate) fn save_bitbucket(path: &Path, account: &Account) -> Result<(), Failure> {
+    save_with(path, |file| writeln!(file, "BITBUCKET_EMAIL={}\nBITBUCKET_API_TOKEN={}", account.email, account.token))
+}
+
+fn save_with(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> Result<(), Failure> {
     let directory = path.parent().ok_or_else(storage_error)?;
     let mut builder = DirBuilder::new();
     builder.recursive(true);
@@ -83,8 +103,7 @@ pub(crate) fn save(path: &Path, config: &Config) -> Result<(), Failure> {
     // The temporary file starts private, in the same private directory. Persist
     // atomically replaces the old file, so interrupted writes cannot truncate it.
     let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|_| storage_error())?;
-    writeln!(temporary, "ATLASSIAN_SITE={}\nATLASSIAN_EMAIL={}\nATLASSIAN_API_TOKEN={}",
-        config.site, config.email, config.token).map_err(|_| storage_error())?;
+    write(temporary.as_file_mut()).map_err(|_| storage_error())?;
     temporary.as_file().sync_all().map_err(|_| storage_error())?;
     temporary.persist(path).map_err(|_| storage_error())?;
     Ok(())
@@ -186,7 +205,7 @@ mod tests {
         failed(Config::resolve(None, None, &env));
         let complete = Environment {
             site: Some("https://override.atlassian.net".into()), email: Some("env@example.com".into()),
-            token: Some("env-token".into()), config_dir: env.config_dir,
+            token: Some("env-token".into()), config_dir: env.config_dir, ..Environment::default()
         };
         assert_eq!(resolve(&complete).token, "env-token");
     }
@@ -245,5 +264,87 @@ mod tests {
         assert!(!directory.exists());
         let relative = Environment { config_dir: Some("relative-private-marker".into()), ..Environment::default() };
         failed(Config::resolve(None, None, &relative));
+    }
+
+    #[test]
+    fn bitbucket_rotation_preserves_atlassian_credentials_and_literal_tokens() {
+        let root = private_directory();
+        let jira_path = root.path().join("credentials.env");
+        let bitbucket_path = root.path().join("bitbucket-credentials.env");
+        save(&jira_path, &config("jira-private-marker")).unwrap_or_else(|_| panic!("Jira save failed"));
+        let before = fs::read(&jira_path).unwrap();
+        let env = Environment { config_dir: Some(root.path().into()), ..Environment::default() };
+        for token in ["literal$HOME#='\"\\=private-marker", "rotated-private-marker"] {
+            let account = Account::from_values("bb@example.com".into(), token.into()).unwrap_or_else(|_| panic!("invalid account"));
+            save_bitbucket(&bitbucket_path, &account).unwrap_or_else(|_| panic!("Bitbucket save failed"));
+            let loaded = Account::resolve(None, &env).unwrap_or_else(|_| panic!("Bitbucket load failed"));
+            assert_eq!(loaded.email, "bb@example.com");
+            assert_eq!(loaded.token, token);
+            assert_eq!(fs::read(&jira_path).unwrap(), before);
+        }
+        save(&jira_path, &config("rotated-jira-marker")).unwrap_or_else(|_| panic!("Jira rotation failed"));
+        assert_eq!(Account::resolve(None, &env).unwrap_or_else(|_| panic!("Bitbucket load failed")).token, "rotated-private-marker");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&bitbucket_path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn bitbucket_files_reject_wrong_keys_duplicates_and_malformed_values() {
+        let root = private_directory();
+        let path = root.path().join("bitbucket-credentials.env");
+        let account = Account::from_values("bb@example.com".into(), "private-marker".into()).unwrap_or_else(|_| panic!("invalid account"));
+        save_bitbucket(&path, &account).unwrap_or_else(|_| panic!("save failed"));
+        for contents in [
+            "private-marker", "ATLASSIAN_API_TOKEN=private-marker", "BITBUCKET_API_TOKEN=",
+            "BITBUCKET_API_TOKEN=one\nBITBUCKET_API_TOKEN=private-marker",
+            "BITBUCKET_API_TOKEN=private-marker\0", "BITBUCKET_API_TOKEN=private-marker\rinside",
+        ] {
+            fs::write(&path, contents).unwrap();
+            let error = load_bitbucket(Some(&path)).err().expect("invalid file accepted");
+            assert_eq!(error.code, "configuration");
+            assert!(!error.message.contains("private-marker"));
+            assert!(error.message.contains("atl auth login --bitbucket"));
+        }
+        fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert!(load_bitbucket(Some(&path)).is_err());
+        fs::write(&path, "# Bitbucket\r\n\r\nBITBUCKET_EMAIL=bb@example.com\r\nBITBUCKET_API_TOKEN=literal$HOME#='value'\r\n").unwrap();
+        let loaded = load_bitbucket(Some(&path)).unwrap_or_else(|_| panic!("literal file rejected"));
+        assert_eq!(loaded.email.as_deref(), Some("bb@example.com"));
+        assert_eq!(loaded.token.as_deref(), Some("literal$HOME#='value'"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bitbucket_storage_rejects_insecure_permissions_and_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = private_directory();
+        let directory = root.path().join("atl");
+        let path = directory.join("bitbucket-credentials.env");
+        let account = Account::from_values("bb@example.com".into(), "private-marker".into()).unwrap_or_else(|_| panic!("invalid account"));
+        save_bitbucket(&path, &account).unwrap_or_else(|_| panic!("save failed"));
+        let original = fs::read(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_bitbucket(Some(&path)).is_err());
+        assert!(save_bitbucket(&path, &account).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(load_bitbucket(Some(&path)).is_err());
+        assert!(save_bitbucket(&path, &account).is_err());
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let outside = root.path().join("outside.env");
+        fs::rename(&path, &outside).unwrap();
+        symlink(&outside, &path).unwrap();
+        assert!(load_bitbucket(Some(&path)).is_err());
+        assert!(save_bitbucket(&path, &account).is_err());
+        let linked = root.path().join("linked");
+        symlink(&directory, &linked).unwrap();
+        assert!(load_bitbucket(Some(&linked.join("bitbucket-credentials.env"))).is_err());
+        assert!(save_bitbucket(&linked.join("bitbucket-credentials.env"), &account).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), original);
     }
 }

@@ -263,24 +263,25 @@ fn common(data: &mut Value, bitbucket: bool) {
             "environment":"ATLASSIAN_SITE", "flag":"--site", "required":!bitbucket, "ignored":bitbucket,
             "rule":if bitbucket { "Not used by Bitbucket; requests go only to https://api.bitbucket.org/2.0." } else { "HTTPS origin with a nonempty subdomain of atlassian.net; no userinfo, nondefault port, query, fragment, or path except /. Trailing slash is normalized." }
         },
-        "email":{"environment":"ATLASSIAN_EMAIL","flag":"--email","required":true},
-        "token":{"environment":"ATLASSIAN_API_TOKEN","required":true,"environment_only":false,"saved_key":"ATLASSIAN_API_TOKEN"},
+        "email":{"environment":if bitbucket {"BITBUCKET_EMAIL"} else {"ATLASSIAN_EMAIL"},"flag":"--email","required":true},
+        "token":{"environment":if bitbucket {"BITBUCKET_API_TOKEN"} else {"ATLASSIAN_API_TOKEN"},"required":true,"environment_only":false,"saved_key":if bitbucket {"BITBUCKET_API_TOKEN"} else {"ATLASSIAN_API_TOKEN"}},
         "saved_credentials":{
-            "setup_command":"atl auth login","inspect_command":"atl auth status",
-            "file":"credentials.env in the platform user configuration directory's atl subdirectory",
+            "setup_command":if bitbucket {"atl auth login --bitbucket"} else {"atl auth login"},"inspect_command":if bitbucket {"atl auth status --bitbucket"} else {"atl auth status"},
+            "file":if bitbucket {"bitbucket-credentials.env in the platform user configuration directory's atl subdirectory"} else {"credentials.env in the platform user configuration directory's atl subdirectory"},
             "directory_override":"ATL_CONFIG_DIR (absolute path)",
-            "format":"Literal KEY=value lines for ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN; no shell expansion or execution, quotes are literal.",
+            "format":if bitbucket {"Literal KEY=value lines for BITBUCKET_EMAIL and BITBUCKET_API_TOKEN only; no shell expansion or execution, quotes are literal."} else {"Literal KEY=value lines for ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN; no shell expansion or execution, quotes are literal."},
             "security":"Plaintext token; Unix directory 0700 and file 0600. Symlink directories/files and group/other permissions are rejected. No automatic repository .env loading.",
             "remote_verified":false
         },
-        "precedence":"Per setting: explicit site/email flags, then environment, then saved credentials. An explicitly blank or invalid override fails rather than falling back. Saved file is read only if a setting is missing from flags/environment; malformed or insecure saved files fail closed. Missing, blank, control-containing or non-UTF-8 credentials fail before network access.",
+        "precedence":if bitbucket {"Email: --email, then BITBUCKET_EMAIL, then saved Bitbucket email. Token: BITBUCKET_API_TOKEN, then saved Bitbucket token. No site is required or validated. An explicitly blank or invalid override fails rather than falling back. Saved file is read only if a setting is missing from flags/environment; malformed or insecure saved files fail closed. Missing, blank, control-containing or non-UTF-8 credentials fail before network access."} else {"Per setting: explicit site/email flags, then environment, then saved credentials. An explicitly blank or invalid override fails rather than falling back. Saved file is read only if a setting is missing from flags/environment; malformed or insecure saved files fail closed. Missing, blank, control-containing or non-UTF-8 credentials fail before network access."},
+        "fallback_policy":if bitbucket {"Only Bitbucket credentials are used; never fall back to ATLASSIAN_* or credentials.env."} else {"Only Jira/Confluence credentials are used; BITBUCKET_* and bitbucket-credentials.env are ignored."},
         "offline_tools_require_credentials":false
     });
     data["transport"] = json!({
         "https_only":true,"timeout_seconds_per_request":10,
         "follow_redirects":false,"automatic_retries":false,
         "tenant_discovery":if bitbucket { None } else { Some("Unauthenticated GET to the configured site's /_edge/tenant_info, once per Jira or Confluence invocation; requires HTTP 200 and a UUID cloudId.") },
-        "authentication":if bitbucket { "HTTP Basic with Atlassian account email and API token on individual requests to https://api.bitbucket.org only. No response URLs are followed." } else { "HTTP Basic on individual requests to https://api.atlassian.com only. No response URLs are followed." }
+        "authentication":if bitbucket { "HTTP Basic with Bitbucket account email and a separate Bitbucket-scoped API token on individual requests to https://api.bitbucket.org only. No response URLs are followed." } else { "HTTP Basic on individual requests to https://api.atlassian.com only. No response URLs are followed." }
     });
     data["exit_codes"] = json!({
         "0":{"meaning":"Successful read, preview, observed target-state noop, or verified write.","code":null},

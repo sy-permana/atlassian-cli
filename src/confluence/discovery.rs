@@ -54,7 +54,7 @@ impl Definition {
         result["parameters"] = json!(self.parameters.build());
         result["examples"] = json!([{"argv": self.example}]);
         result["semantics"] = json!(self.semantics);
-        result["scopes"] = json!({"granular":self.scopes,"note":"Scopes describe provider requirements, not current-account permission. The existing saved email/API token and site configuration are used; no OAuth login is added. Additional preflight/readback scopes are included."});
+        result["scopes"] = json!({"granular":self.scopes,"note":"Scopes describe provider requirements, not current-account permission. Jira and Confluence use ATLASSIAN_SITE/ATLASSIAN_EMAIL/ATLASSIAN_API_TOKEN or credentials.env, configured with atl auth login; Bitbucket credentials are ignored. No OAuth login is added. Additional preflight/readback scopes are included."});
         result["sources"] = json!([self.source, SPEC]);
         result["output"] = if self.write {
             json!({"data_shape":{"mode":"preview|execute","method":"POST|PUT","body":"exact native request JSON","before":"fresh preflight provider objects","write_attempted":"boolean","write_http_status":"integer|null","write_error":"safe code|null","after":"independent provider readback|null","verification_http_status":"integer|null","verification_error":"safe code|null","verified":"boolean"},"verification":"Success requires the documented write status, usable matching identity and requested fields on a single constructed readback. Known-ID PUTs are read once even after write failure; POSTs with unknown identities are never searched/retried. Storage comparison is exact; ADF is compared structurally as JSON. Server normalization may cause an unverified result; inspect observations instead of retrying."})
