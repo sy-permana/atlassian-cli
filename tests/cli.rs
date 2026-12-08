@@ -89,6 +89,7 @@ fn invalid_arguments_are_redacted_even_with_synthetic_configuration() {
         let output = Command::new(env!("CARGO_BIN_EXE_atl"))
             .args(&args).env_clear().env("ATLASSIAN_SITE","https://example.atlassian.net")
             .env("ATLASSIAN_EMAIL","robot@example.com").env("ATLASSIAN_API_TOKEN","synthetic-token")
+            .env("BITBUCKET_EMAIL","robot@example.com").env("BITBUCKET_API_TOKEN","synthetic-token")
             .stdin(Stdio::null()).output().unwrap();
         let value = json_output(&output); assert_eq!(output.status.code(),Some(2));
         assert_eq!(value["error"]["code"],"invalid_arguments");
@@ -116,6 +117,14 @@ fn explicit_help_explains_preview_execution_and_credential_environment() {
         assert!(help.contains(text),"help missing {text}: {help}");
     }
     assert!(help.to_ascii_lowercase().contains("preview"));
+    for command in ["get", "comments", "create", "reply", "update"] {
+        let output = invoke(&["bitbucket", "pr", command, "--help"]);
+        assert!(output.status.success()); assert!(output.stderr.is_empty());
+        let help = String::from_utf8(output.stdout).unwrap();
+        for text in ["atl auth login --bitbucket", "atl auth status --bitbucket", "BITBUCKET_EMAIL", "BITBUCKET_API_TOKEN", "bitbucket-credentials.env", "No ATLASSIAN_* or credentials.env fallback"] {
+            assert!(help.contains(text), "help missing {text}: {help}");
+        }
+    }
     let output = invoke(&["--help"]); assert!(output.status.success()); assert!(output.stderr.is_empty());
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("jira")); assert!(help.contains("tools"));
@@ -145,10 +154,14 @@ fn each_catalog_operation_has_a_complete_offline_description() {
         for key in ["name", "description", "usage", "effect", "requires_execute"] {
             assert_eq!(data[key], tool[key], "{name}: {key}");
         }
-        assert_eq!(data["configuration"]["token"]["environment"], "ATLASSIAN_API_TOKEN");
+        let bitbucket = name.starts_with("bitbucket.");
+        assert_eq!(data["configuration"]["email"]["environment"], if bitbucket {"BITBUCKET_EMAIL"} else {"ATLASSIAN_EMAIL"});
+        assert_eq!(data["configuration"]["token"]["environment"], if bitbucket {"BITBUCKET_API_TOKEN"} else {"ATLASSIAN_API_TOKEN"});
         assert_eq!(data["configuration"]["token"]["environment_only"], false);
-        assert_eq!(data["configuration"]["saved_credentials"]["setup_command"], "atl auth login");
-        assert_eq!(data["configuration"]["saved_credentials"]["inspect_command"], "atl auth status");
+        assert_eq!(data["configuration"]["saved_credentials"]["setup_command"], if bitbucket {"atl auth login --bitbucket"} else {"atl auth login"});
+        assert_eq!(data["configuration"]["saved_credentials"]["inspect_command"], if bitbucket {"atl auth status --bitbucket"} else {"atl auth status"});
+        assert_eq!(data["configuration"]["saved_credentials"]["file"], if bitbucket {"bitbucket-credentials.env in the platform user configuration directory's atl subdirectory"} else {"credentials.env in the platform user configuration directory's atl subdirectory"});
+        assert_eq!(data["configuration"]["fallback_policy"], if bitbucket {"Only Bitbucket credentials are used; never fall back to ATLASSIAN_* or credentials.env."} else {"Only Jira/Confluence credentials are used; BITBUCKET_* and bitbucket-credentials.env are ignored."});
         assert_eq!(data["transport"]["automatic_retries"], false);
         assert_eq!(data["exit_codes"]["4"]["code"], "write_not_verified");
         assert_eq!(data["exit_codes"]["4"]["automatic_retry"], false);

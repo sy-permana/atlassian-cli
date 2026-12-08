@@ -8,6 +8,7 @@ impl Fixture {
     fn new() -> Self { Self { root: tempfile::tempdir().unwrap() } }
     fn directory(&self) -> std::path::PathBuf { self.root.path().join("atl") }
     fn file(&self) -> std::path::PathBuf { self.directory().join("credentials.env") }
+    fn bitbucket_file(&self) -> std::path::PathBuf { self.directory().join("bitbucket-credentials.env") }
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_atl"));
         command.args(args).env_clear().env("ATL_CONFIG_DIR", self.directory())
@@ -19,6 +20,12 @@ impl Fixture {
         fs::write(self.file(), "ATLASSIAN_SITE=https://example.atlassian.net\nATLASSIAN_EMAIL=robot@example.com\nATLASSIAN_API_TOKEN=synthetic-private-token\n").unwrap();
         private(&self.directory(), true);
         private(&self.file(), false);
+    }
+    fn save_bitbucket(&self) {
+        fs::create_dir_all(self.directory()).unwrap();
+        fs::write(self.bitbucket_file(), "BITBUCKET_EMAIL=bitbucket@example.com\nBITBUCKET_API_TOKEN=bitbucket-private-token\n").unwrap();
+        private(&self.directory(), true);
+        private(&self.bitbucket_file(), false);
     }
 }
 fn private(path: &Path, directory: bool) {
@@ -36,7 +43,7 @@ fn json(output: Output, exit: i32) -> Value {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.ends_with('\n'));
     assert_eq!(text.lines().count(), 1);
-    for secret in ["synthetic-private-token", "environment-private-token", "cwd-private-token"] {
+    for secret in ["synthetic-private-token", "environment-private-token", "cwd-private-token", "bitbucket-private-token", "bitbucket-environment-token"] {
         assert!(!text.contains(secret));
     }
     serde_json::from_str(&text).unwrap()
@@ -172,4 +179,178 @@ fn human_status_shows_credential_source_without_token_or_remote_success_claim() 
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("environment (overrides the saved token)"));
     assert!(!text.contains("environment-private-token"));
+}
+
+#[test]
+fn product_credentials_coexist_with_distinct_status_contracts() {
+    let fixture = Fixture::new();
+    fixture.save();
+    fixture.save_bitbucket();
+    let jira = json(fixture.command(&["auth", "status"]).output().unwrap(), 0);
+    assert_eq!(jira["command"], "auth.status");
+    assert_eq!(jira["data"], serde_json::json!({
+        "site": "https://example.atlassian.net/",
+        "email": "robot@example.com",
+        "token_source": "saved",
+        "credentials_file": fixture.file().to_str().unwrap(),
+        "remote_verified": false,
+    }));
+    let bitbucket = json(fixture.command(&["auth", "status", "--bitbucket"]).output().unwrap(), 0);
+    assert_eq!(bitbucket["command"], "auth.status");
+    assert_eq!(bitbucket["data"], serde_json::json!({
+        "product": "bitbucket",
+        "email": "bitbucket@example.com",
+        "token_source": "saved",
+        "credentials_file": fixture.bitbucket_file().to_str().unwrap(),
+        "remote_verified": false,
+    }));
+}
+
+#[test]
+fn bitbucket_status_needs_no_site_and_ignores_atlassian_overrides() {
+    let fixture = Fixture::new();
+    fixture.save_bitbucket();
+    let value = json(fixture.command(&["auth", "status", "--bitbucket", "--site", "not-a-site"])
+        .env("ATLASSIAN_SITE", "")
+        .env("ATLASSIAN_EMAIL", "")
+        .env("ATLASSIAN_API_TOKEN", "")
+        .output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "bitbucket@example.com");
+    assert_eq!(value["data"]["token_source"], "saved");
+    assert!(value["data"].get("site").is_none());
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn bitbucket_email_and_token_precedence_are_independent() {
+    let fixture = Fixture::new();
+    fixture.save();
+    fixture.save_bitbucket();
+    let value = json(fixture.command(&["auth", "status", "--bitbucket", "--email", "flag@example.com"])
+        .env("BITBUCKET_EMAIL", "environment@example.com")
+        .env("BITBUCKET_API_TOKEN", "bitbucket-environment-token")
+        .env("ATLASSIAN_EMAIL", "other@example.com")
+        .env("ATLASSIAN_API_TOKEN", "environment-private-token")
+        .output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "flag@example.com");
+    assert_eq!(value["data"]["token_source"], "environment");
+    let value = json(fixture.command(&["auth", "status", "--bitbucket"])
+        .env("BITBUCKET_EMAIL", "environment@example.com")
+        .output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "environment@example.com");
+    assert_eq!(value["data"]["token_source"], "saved");
+    let value = json(fixture.command(&["auth", "status", "--bitbucket"])
+        .env("BITBUCKET_API_TOKEN", "bitbucket-environment-token")
+        .output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "bitbucket@example.com");
+    assert_eq!(value["data"]["token_source"], "environment");
+    let value = json(fixture.command(&["auth", "status"])
+        .env("BITBUCKET_EMAIL", "")
+        .env("BITBUCKET_API_TOKEN", "")
+        .output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "robot@example.com");
+    assert_eq!(value["data"]["token_source"], "saved");
+}
+
+#[test]
+fn invalid_explicit_bitbucket_overrides_do_not_fall_back_to_saved_credentials() {
+    let fixture = Fixture::new();
+    fixture.save();
+    fixture.save_bitbucket();
+    for variable in ["BITBUCKET_EMAIL", "BITBUCKET_API_TOKEN"] {
+        for invalid in ["", "   "] {
+            let value = json(fixture.command(&["auth", "status", "--bitbucket"])
+                .env(variable, invalid).output().unwrap(), 2);
+            assert_eq!(value["command"], "auth.status");
+            assert_eq!(value["error"]["code"], "configuration");
+        }
+    }
+    let value = json(fixture.command(&["auth", "status", "--bitbucket", "--email", ""])
+        .env("BITBUCKET_EMAIL", "valid@example.com").output().unwrap(), 2);
+    assert_eq!(value["error"]["code"], "configuration");
+}
+
+#[test]
+fn each_product_ignores_the_other_products_missing_or_malformed_file() {
+    let fixture = Fixture::new();
+    fixture.save();
+    let value = json(fixture.command(&["auth", "status"]).output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "robot@example.com");
+    fs::write(fixture.bitbucket_file(), "bitbucket-private-token").unwrap();
+    private(&fixture.bitbucket_file(), false);
+    let value = json(fixture.command(&["auth", "status"]).output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "robot@example.com");
+
+    let fixture = Fixture::new();
+    fixture.save_bitbucket();
+    let value = json(fixture.command(&["auth", "status", "--bitbucket"]).output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "bitbucket@example.com");
+    fs::write(fixture.file(), "synthetic-private-token").unwrap();
+    private(&fixture.file(), false);
+    let value = json(fixture.command(&["auth", "status", "--bitbucket"]).output().unwrap(), 0);
+    assert_eq!(value["data"]["email"], "bitbucket@example.com");
+}
+
+#[test]
+fn bitbucket_pr_get_rejects_missing_product_credentials_before_network_access() {
+    let fixture = Fixture::new();
+    fixture.save();
+    for supplied in [None, Some(("BITBUCKET_EMAIL", "bitbucket@example.com")), Some(("BITBUCKET_API_TOKEN", "bitbucket-private-token"))] {
+        let mut command = fixture.command(&["bitbucket", "pr", "get", "workspace", "repository", "42"]);
+        // Prevent external traffic even if credential validation regresses.
+        for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            command.env(proxy, "http://127.0.0.1:1");
+        }
+        if let Some((name, value)) = supplied {
+            command.env(name, value);
+        }
+        let value = json(command.output().unwrap(), 2);
+        assert_eq!(value["command"], "bitbucket.pr.get");
+        assert_eq!(value["error"]["code"], "configuration");
+        assert!(value["error"]["message"].as_str().unwrap().contains("atl auth login --bitbucket"));
+        assert!(!fixture.bitbucket_file().exists());
+    }
+}
+
+#[test]
+fn bitbucket_login_with_closed_stdin_preserves_both_products_credentials() {
+    let fixture = Fixture::new();
+    fixture.save();
+    fixture.save_bitbucket();
+    let jira_before = fs::read(fixture.file()).unwrap();
+    let bitbucket_before = fs::read(fixture.bitbucket_file()).unwrap();
+    let value = json(fixture.command(&["auth", "login", "--bitbucket", "--email", "replacement@example.com"])
+        .output().unwrap(), 2);
+    assert_eq!(value["command"], "auth.login");
+    assert_eq!(value["error"]["code"], "configuration");
+    assert!(value["error"]["message"].as_str().unwrap().contains("terminal"));
+    assert_eq!(fs::read(fixture.file()).unwrap(), jira_before);
+    assert_eq!(fs::read(fixture.bitbucket_file()).unwrap(), bitbucket_before);
+}
+
+#[test]
+fn human_bitbucket_status_identifies_product_without_site_or_secrets() {
+    let fixture = Fixture::new();
+    fixture.save();
+    fixture.save_bitbucket();
+    for args in [vec!["--human", "auth", "status", "--bitbucket"], vec!["auth", "status", "--bitbucket", "--human"]] {
+        let output = fixture.command(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        for expected in ["Bitbucket", "bitbucket@example.com", "bitbucket-credentials.env", "saved credentials", "Remote access: not checked"] {
+            assert!(text.contains(expected), "missing {expected}");
+        }
+        for unexpected in ["Site:", "example.atlassian.net", "robot@example.com", "synthetic-private-token", "bitbucket-private-token"] {
+            assert!(!text.contains(unexpected), "unexpected {unexpected}");
+        }
+    }
+    let output = fixture.command(&["auth", "status", "--bitbucket", "--human"])
+        .env("BITBUCKET_API_TOKEN", "bitbucket-environment-token").output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("environment (overrides the saved token)"));
+    assert!(!text.contains("bitbucket-environment-token"));
+    assert!(!text.contains("Site:"));
 }

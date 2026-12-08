@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
-use crate::cli::CREDENTIAL_HELP;
+const CREDENTIAL_HELP: &str = "Credentials: run atl auth login --bitbucket; inspect with atl auth status --bitbucket. Email: --email, then BITBUCKET_EMAIL, then saved Bitbucket email. Token: BITBUCKET_API_TOKEN, then saved Bitbucket token. Uses bitbucket-credentials.env in the user configuration directory; ATL_CONFIG_DIR overrides that directory (absolute path). No ATLASSIAN_* or credentials.env fallback; no site is required or validated. Use a separate Bitbucket-scoped API token, never a token flag. Product commands never prompt. Writes preview unless --execute is supplied.";
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum BitbucketCommand {
@@ -50,8 +50,9 @@ pub enum PrCommand {
     /// Read a full pull request, including description, branches and reviewers
     #[command(after_help = CREDENTIAL_HELP)]
     Get { workspace: String, repo: String, pr_id: u64 },
-    /// Read one comment page, preserving inline, parent and deletion metadata
-    #[command(after_help = "Returns one page with provider pagination metadata; no next links are followed. Use --page to request another page. Credentials: atl auth login, or ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN.")]
+    /// Read one comment page, preserving inline, parent and deletion metadata.
+    /// Returns provider pagination metadata; no next links are followed. Use --page to request another page.
+    #[command(after_help = CREDENTIAL_HELP)]
     Comments {
         workspace: String, repo: String, pr_id: u64,
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]

@@ -123,7 +123,7 @@ with the executable; do not scan source files to learn how to invoke it.
 
 ## Credentials and reads
 
-Run once in your terminal:
+For Jira and Confluence, run once in your terminal:
 
 ```sh
 atl auth login
@@ -141,13 +141,15 @@ atl jira issue transitions TEST-1
 
 No credential exports or shell startup edits are needed. Agents can use the same
 saved configuration from any working directory. `auth status` reports the effective
-site/email, credentials path and token source, never the token. Both auth commands
-are local-only. Login requires a terminal and replaces saved credentials only after
-all inputs pass local validation; rerun it to rotate credentials.
+site/email, credentials path and token source, never the token. Add `--bitbucket`
+to login/status for separate Bitbucket credentials; its status omits the site.
+Both auth commands are local-only. Login requires a terminal and replaces saved
+credentials only after all inputs pass local validation; rerun it to rotate
+credentials.
 
 ### Saved credentials
 
-Site, email and token are stored in one **plaintext** `credentials.env`:
+Jira and Confluence site, email and token remain in **plaintext** `credentials.env`:
 
 | Platform | Default location |
 | --- | --- |
@@ -162,18 +164,24 @@ On Windows, storage inherits the user configuration directory's ACLs; protect it
 accordingly. Updates replace the file atomically, without truncating old credentials
 on a failed write.
 
-The file uses literal `KEY=value` lines with keys `ATLASSIAN_SITE`,
-`ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`. Blank lines and `#` comment lines are
-allowed; values are not evaluated or expanded, quotes are literal, and duplicate
-or unknown keys are rejected. Do not source this file, share it, or commit it.
+`credentials.env` uses literal `KEY=value` lines with keys `ATLASSIAN_SITE`,
+`ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`. Bitbucket uses a separate
+`bitbucket-credentials.env` in the same directory, containing only `BITBUCKET_EMAIL`
+and `BITBUCKET_API_TOKEN`, with the same plaintext storage and security rules.
+Blank lines and `#` comment lines are allowed; values are not evaluated or expanded,
+quotes are literal, and duplicate or unknown keys are rejected.
+Do not source these files, share them, or commit them.
 The CLI never searches the current directory or automatically loads a repository
 `.env`.
 
-For CI or temporary overrides, environment variables still work. Resolution is
-**flags → environment → saved credentials**, per setting. Only site/email accept
-flags; the token never does. A present but invalid override fails rather than
-falling back. The saved file is read only when some setting is missing from
-flags/environment; a malformed, unreadable or insecure saved file fails closed.
+For CI or temporary overrides, environment variables still work. Jira/Confluence
+resolution is unchanged: **flags → ATLASSIAN_* environment → credentials.env**,
+per setting. Only site/email accept flags; the token never does.
+Bitbucket email resolves **--email → BITBUCKET_EMAIL → saved Bitbucket email**;
+its token resolves **BITBUCKET_API_TOKEN → saved Bitbucket token**.
+A present but invalid override fails rather than falling back. Each product's saved
+file is read only when some setting is missing from its flags/environment; a
+malformed, unreadable or insecure saved file fails closed.
 
 Site must be an HTTPS `*.atlassian.net` origin, without userinfo, nondefault port,
 query, fragment or a path other than `/`. Issue arguments are keys or IDs, not browse
@@ -181,10 +189,11 @@ URLs. Default fields are `summary,status`; `--fields` replaces that selection.
 Returned provider fields, canonical keys and nulls are preserved. Successful output
 can contain private content: handle it accordingly.
 
-Bitbucket uses the same effective account email and API token, but does not require
-or use `ATLASSIAN_SITE`/`--site` and does not perform Jira tenant discovery. The token
-must authorize Bitbucket operations; a token that works for Jira is not proof of
-Bitbucket access. There is no app-password fallback or automatic scope escalation.
+Bitbucket requires a separate, app-specific Bitbucket-scoped API token. It never
+falls back to `ATLASSIAN_*` or `credentials.env`; Jira and Confluence ignore
+`BITBUCKET_*` and `bitbucket-credentials.env`. Bitbucket does not require, validate
+or use `ATLASSIAN_SITE`/`--site`, and does not perform Jira tenant discovery.
+There is no app-password fallback or automatic scope escalation.
 
 ## Jira issue automation
 
@@ -226,6 +235,16 @@ compare-and-swap; concurrent changes can race with preflight. `--execute` is an
 accident guard, not an authorization boundary or organizational policy approval.
 
 ## Bitbucket pull requests
+
+Configure a separate Bitbucket-scoped API token (not your Jira/Confluence token):
+
+```sh
+atl auth login --bitbucket
+atl auth status --bitbucket
+```
+
+Login prompts only for email and token and saves `bitbucket-credentials.env`.
+Status is offline and never verifies remote access.
 
 Pass workspace, repository slug and numeric PR ID separately, not a browser URL:
 

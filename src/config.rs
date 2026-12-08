@@ -8,6 +8,8 @@ pub struct Environment {
     pub site: Option<OsString>,
     pub email: Option<OsString>,
     pub token: Option<OsString>,
+    pub bitbucket_email: Option<OsString>,
+    pub bitbucket_token: Option<OsString>,
     pub config_dir: Option<PathBuf>,
 }
 
@@ -17,17 +19,27 @@ impl Environment {
             site: std::env::var_os("ATLASSIAN_SITE"),
             email: std::env::var_os("ATLASSIAN_EMAIL"),
             token: std::env::var_os("ATLASSIAN_API_TOKEN"),
+            bitbucket_email: std::env::var_os("BITBUCKET_EMAIL"),
+            bitbucket_token: std::env::var_os("BITBUCKET_API_TOKEN"),
             config_dir: std::env::var_os("ATL_CONFIG_DIR").map(PathBuf::from)
                 .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.config_dir().join("atl"))),
         }
     }
 
     pub(crate) fn credentials_path(&self) -> Result<Option<PathBuf>, Failure> {
+        self.credentials_file("credentials.env")
+    }
+
+    pub(crate) fn bitbucket_credentials_path(&self) -> Result<Option<PathBuf>, Failure> {
+        self.credentials_file("bitbucket-credentials.env")
+    }
+
+    fn credentials_file(&self, name: &str) -> Result<Option<PathBuf>, Failure> {
         self.config_dir.as_ref().map(|directory| {
             if !directory.is_absolute() || directory.to_str().is_none() {
                 return Err(Failure::new("configuration", "The configuration directory must be an absolute UTF-8 path. Check ATL_CONFIG_DIR.", 2));
             }
-            Ok(directory.join("credentials.env"))
+            Ok(directory.join(name))
         }).transpose()
     }
 }
@@ -44,12 +56,20 @@ pub struct Account {
 }
 
 impl Account {
-    /// Resolve shared account credentials without requiring a Jira site.
+    /// Resolve Bitbucket-only credentials without reading Jira configuration.
     pub fn resolve(email: Option<String>, env: &Environment) -> Result<Self, Failure> {
-        let saved = load_if_needed((email.is_none() && env.email.is_none()) || env.token.is_none(), env)?;
-        let email = setting(email, &env.email, saved.email.as_deref())?;
-        let token = setting(None, &env.token, saved.token.as_deref())?;
-        validate_account(&email, &token)?;
+        let needs_saved = (email.is_none() && env.bitbucket_email.is_none()) || env.bitbucket_token.is_none();
+        let saved = if needs_saved {
+            crate::credentials::load_bitbucket(env.bitbucket_credentials_path()?.as_deref())?
+        } else { crate::credentials::Saved::default() };
+        Self::from_values(
+            setting(email, &env.bitbucket_email, saved.email.as_deref()).map_err(|_| bitbucket_configuration())?,
+            setting(None, &env.bitbucket_token, saved.token.as_deref()).map_err(|_| bitbucket_configuration())?,
+        )
+    }
+
+    pub(crate) fn from_values(email: String, token: String) -> Result<Self, Failure> {
+        validate_account(&email, &token).map_err(|_| bitbucket_configuration())?;
         Ok(Self { email, token })
     }
 }
@@ -93,6 +113,10 @@ impl Config {
 
 fn configuration() -> Failure {
     Failure::new("configuration", "Missing or invalid credentials. Run atl auth login, or supply ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN. Jira also requires ATLASSIAN_SITE.", 2)
+}
+
+fn bitbucket_configuration() -> Failure {
+    Failure::new("configuration", "Missing or invalid Bitbucket credentials. Run atl auth login --bitbucket, or supply BITBUCKET_EMAIL and BITBUCKET_API_TOKEN. Jira/Confluence credentials are not used.", 2)
 }
 
 fn setting(explicit: Option<String>, fallback: &Option<OsString>, saved: Option<&str>) -> Result<String, Failure> {
@@ -299,30 +323,33 @@ mod tests {
     #[test]
     fn bitbucket_account_does_not_require_or_validate_a_jira_site() {
         let mut env = environment();
+        env.bitbucket_email = Some("robot@example.com".into());
+        env.bitbucket_token = Some("synthetic-bitbucket-token".into());
         env.site = None;
         let account = Account::resolve(None, &env).unwrap_or_else(|_| panic!("valid account rejected"));
         assert_eq!(account.email, "robot@example.com");
         env.site = Some("not-a-jira-site".into());
         env.config_dir = Some(PathBuf::from("invalid-relative-directory"));
-        env.email = Some("".into());
+        env.bitbucket_email = Some("".into());
         let account = Account::resolve(Some("override@example.com".into()), &env)
             .unwrap_or_else(|_| panic!("complete overrides should not read saved storage"));
         assert_eq!(account.email, "override@example.com");
-        assert_eq!(account.token, "synthetic-token");
+        assert_eq!(account.token, "synthetic-bitbucket-token");
     }
 
     #[test]
     fn bitbucket_account_uses_saved_settings_and_rejects_invalid_overrides() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("private").join("credentials.env");
-        let config = Config::resolve(None, None, &environment()).unwrap_or_else(|_| panic!("valid config rejected"));
-        crate::credentials::save(&path, &config).unwrap_or_else(|_| panic!("save failed"));
+        let path = directory.path().join("private").join("bitbucket-credentials.env");
+        let config = Account::from_values("bitbucket@example.com".into(), "synthetic-bitbucket-token".into())
+            .unwrap_or_else(|_| panic!("valid account rejected"));
+        crate::credentials::save_bitbucket(&path, &config).unwrap_or_else(|_| panic!("save failed"));
         let mut env = Environment { config_dir: Some(path.parent().unwrap().into()), ..Environment::default() };
         let account = Account::resolve(None, &env).unwrap_or_else(|_| panic!("saved account rejected"));
         assert_eq!(account.email, config.email);
         assert_eq!(account.token, config.token);
         for invalid in ["", " ", "secret\nmarker"] {
-            env.token = Some(invalid.into());
+            env.bitbucket_token = Some(invalid.into());
             let error = Account::resolve(None, &env).err().expect("invalid override accepted");
             assert_eq!(error.code, "configuration");
             assert!(!error.message.contains("marker"));
@@ -330,7 +357,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt;
-            env.token = Some(OsString::from_vec(vec![0xff]));
+            env.bitbucket_token = Some(OsString::from_vec(vec![0xff]));
             assert!(Account::resolve(None, &env).is_err());
         }
     }

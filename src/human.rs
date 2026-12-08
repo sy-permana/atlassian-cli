@@ -77,7 +77,11 @@ fn row(output: &mut impl Write, label: &str, value: &Value) -> io::Result<()> {
 
 fn authentication(output: &mut impl Write, data: &Value, login: bool) -> io::Result<()> {
     writeln!(output, "{}", if login { "Credentials saved locally." } else { "Authentication configuration" })?;
-    row(output, "Site", &data["site"])?;
+    if data["product"] == "bitbucket" {
+        writeln!(output, "Product: Bitbucket")?;
+    } else {
+        row(output, "Site", &data["site"])?;
+    }
     row(output, "Email", &data["email"])?;
     row(output, "Credentials file", &data["credentials_file"])?;
     if login {
