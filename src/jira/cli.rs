@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
-const WRITE_HELP: &str = "Writes preview by default. --execute performs exactly one write and readback; it is not user authorization. No retries or atomic compare-and-swap. Credentials: atl auth login, or ATLASSIAN_SITE/ATLASSIAN_EMAIL/ATLASSIAN_API_TOKEN; --site and --email override configuration.";
+const WRITE_HELP: &str = "Writes preview by default. --execute performs exactly one write and readback; it is not user authorization. No retries or atomic compare-and-swap. Credentials: atl auth login --jira (or atl auth login for shared fallback), JIRA_SITE/JIRA_EMAIL/JIRA_API_TOKEN or ATLASSIAN_*; --site and --email override configuration.";
 
 #[derive(Subcommand, Debug)]
 pub enum JiraCommand {

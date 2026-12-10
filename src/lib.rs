@@ -13,7 +13,7 @@ pub mod output;
 pub mod skills;
 
 use cli::{Cli, Command, ToolsCommand};
-use config::{Account, Config, Environment};
+use config::{Account, Config, Environment, Product};
 use output::{Outcome, Failure};
 
 pub fn run(cli: Cli, env: Environment) -> Outcome {
@@ -40,7 +40,7 @@ pub fn run(cli: Cli, env: Environment) -> Outcome {
         Command::Jira { command } => {
             let result = (|| -> Result<_, Failure> {
                 let prepared = jira::prepare(command)?;
-                let config = Config::resolve(cli.site, cli.email, &env)?;
+                let config = Config::resolve_product(Product::Jira, cli.site, cli.email, &env)?.config;
                 let transport = http::Transport::new(&config)?;
                 Ok((prepared, config, transport))
             })();
@@ -52,7 +52,7 @@ pub fn run(cli: Cli, env: Environment) -> Outcome {
         Command::Confluence { command } => {
             let result = (|| -> Result<_, Failure> {
                 let prepared = confluence::prepare(command)?;
-                let config = Config::resolve(cli.site, cli.email, &env)?;
+                let config = Config::resolve_product(Product::Confluence, cli.site, cli.email, &env)?.config;
                 let transport = http::Transport::new(&config)?;
                 Ok((prepared, config, transport))
             })();

@@ -2,6 +2,35 @@ use std::{fs::{self, DirBuilder, Metadata}, io::{self, Write}, path::Path};
 
 use crate::{config::{Account, Config}, output::Failure};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CredentialKind {
+    Shared,
+    Jira,
+    Confluence,
+    Bitbucket,
+}
+
+impl CredentialKind {
+    fn format_error(self) -> Failure {
+        let message = match self {
+            Self::Shared => "Invalid credentials.env. Use unique literal KEY=value lines for ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, or rerun atl auth login.",
+            Self::Jira => "Invalid jira-credentials.env. Use unique literal KEY=value lines for JIRA_SITE, JIRA_EMAIL and JIRA_API_TOKEN, or rerun atl auth login --jira.",
+            Self::Confluence => "Invalid confluence-credentials.env. Use unique literal KEY=value lines for CONFLUENCE_SITE, CONFLUENCE_EMAIL and CONFLUENCE_API_TOKEN, or rerun atl auth login --confluence.",
+            Self::Bitbucket => "Invalid bitbucket-credentials.env. Use unique literal KEY=value lines for BITBUCKET_EMAIL and BITBUCKET_API_TOKEN, or rerun atl auth login --bitbucket.",
+        };
+        Failure::new("configuration", message, 2)
+    }
+
+    fn keys(self) -> (Option<&'static str>, &'static str, &'static str) {
+        match self {
+            Self::Shared => (Some("ATLASSIAN_SITE"), "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"),
+            Self::Jira => (Some("JIRA_SITE"), "JIRA_EMAIL", "JIRA_API_TOKEN"),
+            Self::Confluence => (Some("CONFLUENCE_SITE"), "CONFLUENCE_EMAIL", "CONFLUENCE_API_TOKEN"),
+            Self::Bitbucket => (None, "BITBUCKET_EMAIL", "BITBUCKET_API_TOKEN"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Saved {
     pub site: Option<String>,
@@ -11,10 +40,6 @@ pub(crate) struct Saved {
 
 fn storage_error() -> Failure {
     Failure::new("configuration", "Cannot access private credentials. Use a regular credential file in a private directory; on Unix require directory 0700 and file 0600, with no symlinks. Check ATL_CONFIG_DIR or rerun the appropriate atl auth login command.", 2)
-}
-
-fn format_error() -> Failure {
-    Failure::new("configuration", "Invalid credentials.env. Use unique literal KEY=value lines for ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, or rerun atl auth login.", 2)
 }
 
 fn metadata(path: &Path) -> Result<Option<Metadata>, Failure> {
@@ -42,17 +67,16 @@ fn check_private(metadata: &Metadata, directory: bool) -> Result<(), Failure> {
 }
 
 pub(crate) fn load(path: Option<&Path>) -> Result<Saved, Failure> {
-    load_product(path, false)
+    load_kind(path, CredentialKind::Shared)
 }
 
+#[cfg(test)]
 pub(crate) fn load_bitbucket(path: Option<&Path>) -> Result<Saved, Failure> {
-    load_product(path, true)
+    load_kind(path, CredentialKind::Bitbucket)
 }
 
-fn load_product(path: Option<&Path>, bitbucket: bool) -> Result<Saved, Failure> {
-    let invalid = || if bitbucket {
-        Failure::new("configuration", "Invalid bitbucket-credentials.env. Use unique literal KEY=value lines for BITBUCKET_EMAIL and BITBUCKET_API_TOKEN, or rerun atl auth login --bitbucket.", 2)
-    } else { format_error() };
+pub(crate) fn load_kind(path: Option<&Path>, kind: CredentialKind) -> Result<Saved, Failure> {
+    let invalid = || kind.format_error();
     let Some(path) = path else { return Ok(Saved::default()) };
     let directory = path.parent().ok_or_else(storage_error)?;
     let Some(directory_metadata) = metadata(directory)? else { return Ok(Saved::default()) };
@@ -60,6 +84,7 @@ fn load_product(path: Option<&Path>, bitbucket: bool) -> Result<Saved, Failure> 
     let Some(file_metadata) = metadata(path)? else { return Ok(Saved::default()) };
     check_private(&file_metadata, false)?;
     let contents = fs::read_to_string(path).map_err(|_| storage_error())?;
+    let (site_key, email_key, token_key) = kind.keys();
     let mut saved = Saved::default();
     for line in contents.lines() {
         if line.trim().is_empty() || line.trim_start().starts_with('#') { continue; }
@@ -67,11 +92,14 @@ fn load_product(path: Option<&Path>, bitbucket: bool) -> Result<Saved, Failure> 
         if value.trim().is_empty() || value.chars().any(char::is_control) {
             return Err(invalid());
         }
-        let setting = match (bitbucket, key) {
-            (false, "ATLASSIAN_SITE") => &mut saved.site,
-            (false, "ATLASSIAN_EMAIL") | (true, "BITBUCKET_EMAIL") => &mut saved.email,
-            (false, "ATLASSIAN_API_TOKEN") | (true, "BITBUCKET_API_TOKEN") => &mut saved.token,
-            _ => return Err(invalid()),
+        let setting = if site_key == Some(key) {
+            &mut saved.site
+        } else if key == email_key {
+            &mut saved.email
+        } else if key == token_key {
+            &mut saved.token
+        } else {
+            return Err(invalid());
         };
         if setting.is_some() { return Err(invalid()); }
         *setting = Some(value.to_owned());
@@ -79,8 +107,15 @@ fn load_product(path: Option<&Path>, bitbucket: bool) -> Result<Saved, Failure> 
     Ok(saved)
 }
 
+#[cfg(test)]
 pub(crate) fn save(path: &Path, config: &Config) -> Result<(), Failure> {
-    save_with(path, |file| writeln!(file, "ATLASSIAN_SITE={}\nATLASSIAN_EMAIL={}\nATLASSIAN_API_TOKEN={}",
+    save_kind(path, CredentialKind::Shared, config)
+}
+
+pub(crate) fn save_kind(path: &Path, kind: CredentialKind, config: &Config) -> Result<(), Failure> {
+    let (site_key, email_key, token_key) = kind.keys();
+    let site_key = site_key.expect("site key required for Config");
+    save_with(path, |file| writeln!(file, "{site_key}={}\n{email_key}={}\n{token_key}={}",
         config.site, config.email, config.token))
 }
 

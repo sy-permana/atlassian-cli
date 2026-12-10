@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
-const CREDENTIAL_HELP: &str = "Credentials: run atl auth login --bitbucket; inspect with atl auth status --bitbucket. Email: --email, then BITBUCKET_EMAIL, then saved Bitbucket email. Token: BITBUCKET_API_TOKEN, then saved Bitbucket token. Uses bitbucket-credentials.env in the user configuration directory; ATL_CONFIG_DIR overrides that directory (absolute path). No ATLASSIAN_* or credentials.env fallback; no site is required or validated. Use a separate Bitbucket-scoped API token, never a token flag. Product commands never prompt. Writes preview unless --execute is supplied.";
+const CREDENTIAL_HELP: &str = "Credentials: run atl auth login --bitbucket (or atl auth login for shared fallback); inspect with atl auth status --bitbucket. Email: --email, then BITBUCKET_EMAIL, then saved Bitbucket email, falling back to ATLASSIAN_EMAIL / credentials.env. Token: BITBUCKET_API_TOKEN, then saved Bitbucket token, falling back to ATLASSIAN_API_TOKEN / credentials.env. Uses bitbucket-credentials.env in the user configuration directory; ATL_CONFIG_DIR overrides that directory (absolute path). No site is required or validated. Use a separate Bitbucket-scoped API token when available, never a token flag. Product commands never prompt. Writes preview unless --execute is supplied.";
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum BitbucketCommand {

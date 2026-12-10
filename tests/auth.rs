@@ -8,6 +8,8 @@ impl Fixture {
     fn new() -> Self { Self { root: tempfile::tempdir().unwrap() } }
     fn directory(&self) -> std::path::PathBuf { self.root.path().join("atl") }
     fn file(&self) -> std::path::PathBuf { self.directory().join("credentials.env") }
+    fn jira_file(&self) -> std::path::PathBuf { self.directory().join("jira-credentials.env") }
+    fn confluence_file(&self) -> std::path::PathBuf { self.directory().join("confluence-credentials.env") }
     fn bitbucket_file(&self) -> std::path::PathBuf { self.directory().join("bitbucket-credentials.env") }
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_atl"));
@@ -16,10 +18,22 @@ impl Fixture {
         command
     }
     fn save(&self) {
-        fs::create_dir(self.directory()).unwrap();
+        fs::create_dir_all(self.directory()).unwrap();
         fs::write(self.file(), "ATLASSIAN_SITE=https://example.atlassian.net\nATLASSIAN_EMAIL=robot@example.com\nATLASSIAN_API_TOKEN=synthetic-private-token\n").unwrap();
         private(&self.directory(), true);
         private(&self.file(), false);
+    }
+    fn save_jira(&self) {
+        fs::create_dir_all(self.directory()).unwrap();
+        fs::write(self.jira_file(), "JIRA_SITE=https://jira.atlassian.net\nJIRA_EMAIL=jira@example.com\nJIRA_API_TOKEN=jira-private-token\n").unwrap();
+        private(&self.directory(), true);
+        private(&self.jira_file(), false);
+    }
+    fn save_confluence(&self) {
+        fs::create_dir_all(self.directory()).unwrap();
+        fs::write(self.confluence_file(), "CONFLUENCE_SITE=https://confluence.atlassian.net\nCONFLUENCE_EMAIL=confluence@example.com\nCONFLUENCE_API_TOKEN=confluence-private-token\n").unwrap();
+        private(&self.directory(), true);
+        private(&self.confluence_file(), false);
     }
     fn save_bitbucket(&self) {
         fs::create_dir_all(self.directory()).unwrap();
@@ -43,7 +57,11 @@ fn json(output: Output, exit: i32) -> Value {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.ends_with('\n'));
     assert_eq!(text.lines().count(), 1);
-    for secret in ["synthetic-private-token", "environment-private-token", "cwd-private-token", "bitbucket-private-token", "bitbucket-environment-token"] {
+    for secret in [
+        "synthetic-private-token", "environment-private-token", "cwd-private-token",
+        "jira-private-token", "confluence-private-token",
+        "bitbucket-private-token", "bitbucket-environment-token",
+    ] {
         assert!(!text.contains(secret));
     }
     serde_json::from_str(&text).unwrap()
@@ -294,7 +312,6 @@ fn each_product_ignores_the_other_products_missing_or_malformed_file() {
 #[test]
 fn bitbucket_pr_get_rejects_missing_product_credentials_before_network_access() {
     let fixture = Fixture::new();
-    fixture.save();
     for supplied in [None, Some(("BITBUCKET_EMAIL", "bitbucket@example.com")), Some(("BITBUCKET_API_TOKEN", "bitbucket-private-token"))] {
         let mut command = fixture.command(&["bitbucket", "pr", "get", "workspace", "repository", "42"]);
         // Prevent external traffic even if credential validation regresses.
@@ -353,4 +370,133 @@ fn human_bitbucket_status_identifies_product_without_site_or_secrets() {
     assert!(text.contains("environment (overrides the saved token)"));
     assert!(!text.contains("bitbucket-environment-token"));
     assert!(!text.contains("Site:"));
+}
+
+#[test]
+fn all_products_coexist_and_isolate_credentials() {
+    let fixture = Fixture::new();
+    fixture.save();
+    fixture.save_jira();
+    fixture.save_confluence();
+    fixture.save_bitbucket();
+
+    let jira = json(fixture.command(&["auth", "status", "--jira"]).output().unwrap(), 0);
+    assert_eq!(jira["data"], serde_json::json!({
+        "product": "jira",
+        "site": "https://jira.atlassian.net/",
+        "email": "jira@example.com",
+        "token_source": "saved",
+        "credentials_file": fixture.jira_file().to_str().unwrap(),
+        "remote_verified": false,
+    }));
+
+    let confluence = json(fixture.command(&["auth", "status", "--confluence"]).output().unwrap(), 0);
+    assert_eq!(confluence["data"], serde_json::json!({
+        "product": "confluence",
+        "site": "https://confluence.atlassian.net/",
+        "email": "confluence@example.com",
+        "token_source": "saved",
+        "credentials_file": fixture.confluence_file().to_str().unwrap(),
+        "remote_verified": false,
+    }));
+
+    let bitbucket = json(fixture.command(&["auth", "status", "--bitbucket"]).output().unwrap(), 0);
+    assert_eq!(bitbucket["data"], serde_json::json!({
+        "product": "bitbucket",
+        "email": "bitbucket@example.com",
+        "token_source": "saved",
+        "credentials_file": fixture.bitbucket_file().to_str().unwrap(),
+        "remote_verified": false,
+    }));
+
+    let shared = json(fixture.command(&["auth", "status"]).output().unwrap(), 0);
+    assert_eq!(shared["data"], serde_json::json!({
+        "site": "https://example.atlassian.net/",
+        "email": "robot@example.com",
+        "token_source": "saved",
+        "credentials_file": fixture.file().to_str().unwrap(),
+        "remote_verified": false,
+    }));
+}
+
+#[test]
+fn all_products_fall_back_to_shared_atlassian_credentials_when_unset() {
+    let fixture = Fixture::new();
+    fixture.save();
+
+    for (flag, product) in [("--jira", "jira"), ("--confluence", "confluence")] {
+        let value = json(fixture.command(&["auth", "status", flag]).output().unwrap(), 0);
+        assert_eq!(value["data"]["product"], product);
+        assert_eq!(value["data"]["site"], "https://example.atlassian.net/");
+        assert_eq!(value["data"]["email"], "robot@example.com");
+        assert_eq!(value["data"]["token_source"], "fallback_saved");
+        assert_eq!(value["data"]["credentials_file"], fixture.file().to_str().unwrap());
+
+        let env_fallback = json(fixture.command(&["auth", "status", flag])
+            .env("ATLASSIAN_API_TOKEN", "environment-private-token").output().unwrap(), 0);
+        assert_eq!(env_fallback["data"]["token_source"], "fallback_environment");
+    }
+
+    let bb_saved = json(fixture.command(&["auth", "status", "--bitbucket"]).output().unwrap(), 0);
+    assert_eq!(bb_saved["data"]["product"], "bitbucket");
+    assert_eq!(bb_saved["data"]["email"], "robot@example.com");
+    assert_eq!(bb_saved["data"]["token_source"], "fallback_saved");
+    assert_eq!(bb_saved["data"]["credentials_file"], fixture.file().to_str().unwrap());
+    assert!(bb_saved["data"].get("site").is_none());
+
+    let bb_env = json(fixture.command(&["auth", "status", "--bitbucket"])
+        .env("ATLASSIAN_SITE", "not-a-jira-site")
+        .env("ATLASSIAN_API_TOKEN", "environment-private-token").output().unwrap(), 0);
+    assert_eq!(bb_env["data"]["token_source"], "fallback_environment");
+}
+
+#[test]
+fn invalid_product_overrides_and_malformed_files_fail_closed_without_fallback() {
+    let fixture = Fixture::new();
+    fixture.save();
+
+    for (flag, var) in [
+        ("--jira", "JIRA_SITE"), ("--jira", "JIRA_EMAIL"), ("--jira", "JIRA_API_TOKEN"),
+        ("--confluence", "CONFLUENCE_SITE"), ("--confluence", "CONFLUENCE_EMAIL"), ("--confluence", "CONFLUENCE_API_TOKEN"),
+        ("--bitbucket", "BITBUCKET_EMAIL"), ("--bitbucket", "BITBUCKET_API_TOKEN"),
+    ] {
+        let value = json(fixture.command(&["auth", "status", flag]).env(var, "").output().unwrap(), 2);
+        assert_eq!(value["error"]["code"], "configuration");
+    }
+
+    fs::write(fixture.confluence_file(), "CONFLUENCE_API_TOKEN=").unwrap();
+    private(&fixture.confluence_file(), false);
+    let value = json(fixture.command(&["auth", "status", "--confluence"]).output().unwrap(), 2);
+    assert_eq!(value["error"]["code"], "configuration");
+    assert!(value["error"]["message"].as_str().unwrap().contains("confluence-credentials.env"));
+}
+
+#[test]
+fn auth_product_flags_are_mutually_exclusive() {
+    let fixture = Fixture::new();
+    for cmd in ["login", "status"] {
+        for pair in [["--jira", "--confluence"], ["--jira", "--bitbucket"], ["--confluence", "--bitbucket"]] {
+            let value = json(fixture.command(&["auth", cmd, pair[0], pair[1]]).output().unwrap(), 2);
+            assert_eq!(value["error"]["code"], "invalid_arguments");
+        }
+    }
+}
+
+#[test]
+fn human_status_renders_confluence_and_fallback_sources() {
+    let fixture = Fixture::new();
+    fixture.save();
+    let output = fixture.command(&["--human", "auth", "status", "--confluence"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8(output.stdout).unwrap();
+    for expected in ["Product: Confluence", "https://example.atlassian.net/", "robot@example.com", "shared credentials.env (fallback)"] {
+        assert!(text.contains(expected), "missing {expected} in {text}");
+    }
+    fixture.save_confluence();
+    let output = fixture.command(&["--human", "auth", "status", "--confluence"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8(output.stdout).unwrap();
+    for expected in ["Product: Confluence", "https://confluence.atlassian.net/", "confluence@example.com", "confluence-credentials.env", "saved credentials"] {
+        assert!(text.contains(expected), "missing {expected} in {text}");
+    }
 }

@@ -47,13 +47,16 @@ files relevant to the task, not the entire repository. For usage, see
   POST was verified. Escape untrusted terminal controls in human output.
   Do not echo submitted arguments or provider error bodies in errors; tokens and
   Authorization values must never enter diagnostics or auth status output.
-- Credential precedence: flags (site/email), environment, saved `credentials.env`
-  in the user configuration directory. No cwd `.env` loading or shell execution.
+- Credential precedence: flags (site/email), product environment
+  (`JIRA_*`/`CONFLUENCE_*`/`BITBUCKET_*`), product saved file
+  (`jira-credentials.env`/`confluence-credentials.env`/`bitbucket-credentials.env`),
+  falling back to shared `ATLASSIAN_*` and `credentials.env` when unset.
+  No cwd `.env` loading or shell execution.
   Tokens are plaintext on disk: Unix directory 0700/file 0600, no symlinks.
   Login is local-only, terminal-only and atomically replaces validated credentials.
   Bitbucket resolves email/token without requiring or validating the Jira site.
   It uses Basic auth only on individual api.bitbucket.org requests; Jira and
-  Confluence auth remain scoped to api.atlassian.com. No broader-token fallback.
+  Confluence auth remain scoped to api.atlassian.com.
 - HTTPS, certificate verification, origin-scoped per-request authentication,
   no redirects, no retries, ten-second request timeout. Loopback origins and
   shorter timeouts are test-only, not production overrides.
