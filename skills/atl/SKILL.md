@@ -25,8 +25,12 @@ repository checkout, runtime dependency installation, or source-code inspection.
    Product-specific credentials are checked first, falling back to shared
    `ATLASSIAN_*` / `credentials.env` when unset; status is offline and never
    exposes the token. Inspect `token_source` (for example, `fallback_environment`
-   indicates an exported `ATLASSIAN_*` env var is still in use). Never read
-   plaintext credential files, print tokens, run `auth login` automatically, or
+   indicates an exported `ATLASSIAN_*` env var is still in use) and
+   `token_storage` (`keychain` on macOS, `file` for a plaintext credential file,
+   `null` for environment tokens). On macOS a saved token may trigger a Keychain
+   access dialog; if a command waits on it or reports a Keychain error, ask the
+   user to approve or unlock it. Never read
+   credential files or the Keychain directly, print tokens, run `auth login` automatically, or
    broaden permissions to work around a failure. Ask the user to configure access
    themselves with `atl auth login --jira`, `atl auth login --confluence`,
    `atl auth login --bitbucket`, or `atl auth login` if necessary.

@@ -21,6 +21,11 @@ pub(crate) fn run(command: AuthCommand, site: Option<String>, email: Option<Stri
     }
 }
 
+fn token_prompt(label: &str) -> Result<String, Failure> {
+    let hint = if credentials::keychain_enabled() { "hidden, stored in the macOS Keychain" } else { "hidden, stored locally as plaintext" };
+    rpassword::prompt_password(format!("{label} ({hint}): ")).map_err(|_| terminal_error())
+}
+
 fn terminal_error() -> Failure {
     Failure::new("configuration", "Could not read interactive credentials; nothing was saved. Run atl auth login in a terminal.", 2)
 }
@@ -50,27 +55,27 @@ fn login(site: Option<String>, email: Option<String>, env: &Environment, product
     ))?;
     if product == Some(Product::Bitbucket) {
         let email = match email { Some(value) => value, None => prompt("Bitbucket account email")? };
-        let token = rpassword::prompt_password("Bitbucket API token (hidden, stored locally as plaintext): ").map_err(|_| terminal_error())?;
+        let token = token_prompt("Bitbucket API token")?;
         let account = Account::from_values(email, token)?;
-        credentials::save_bitbucket(&path, &account)?;
+        let storage = credentials::save_bitbucket(&path, &account)?;
         return Ok(json!({
             "product":"bitbucket","saved":true,"credentials_file":path,"email":account.email,
-            "remote_verified":false
+            "token_storage":storage.as_str(),"remote_verified":false
         }));
     }
-    let (site_prompt, email_prompt, token_prompt, kind) = match product {
-        Some(Product::Jira) => ("Jira site (https://example.atlassian.net)", "Jira account email", "Jira API token (hidden, stored locally as plaintext): ", CredentialKind::Jira),
-        Some(Product::Confluence) => ("Confluence site (https://example.atlassian.net)", "Confluence account email", "Confluence API token (hidden, stored locally as plaintext): ", CredentialKind::Confluence),
-        _ => ("Atlassian site (https://example.atlassian.net)", "Account email", "API token (hidden, stored locally as plaintext): ", CredentialKind::Shared),
+    let (site_prompt, email_prompt, token_label, kind) = match product {
+        Some(Product::Jira) => ("Jira site (https://example.atlassian.net)", "Jira account email", "Jira API token", CredentialKind::Jira),
+        Some(Product::Confluence) => ("Confluence site (https://example.atlassian.net)", "Confluence account email", "Confluence API token", CredentialKind::Confluence),
+        _ => ("Atlassian site (https://example.atlassian.net)", "Account email", "API token", CredentialKind::Shared),
     };
     let site = match site { Some(value) => value, None => prompt(site_prompt)? };
     let email = match email { Some(value) => value, None => prompt(email_prompt)? };
-    let token = rpassword::prompt_password(token_prompt).map_err(|_| terminal_error())?;
+    let token = token_prompt(token_label)?;
     let config = Config::from_values(site, email, token)?;
-    credentials::save_kind(&path, kind, &config)?;
+    let storage = credentials::save_kind(&path, kind, &config)?;
     let mut result = json!({
         "saved":true,"credentials_file":path,"site":config.site.as_str(),"email":config.email,
-        "remote_verified":false
+        "token_storage":storage.as_str(),"remote_verified":false
     });
     if let Some(p) = product {
         result["product"] = json!(p.as_str());
@@ -89,6 +94,7 @@ fn status(site: Option<String>, email: Option<String>, env: &Environment, produc
             Ok(json!({
                 "product":"bitbucket","email":resolved.account.email,"credentials_file":credentials_file,
                 "token_source":resolved.token_source.as_str(),
+                "token_storage":resolved.token_storage.map(|storage| storage.as_str()),
                 "remote_verified":false
             }))
         }
@@ -102,6 +108,7 @@ fn status(site: Option<String>, email: Option<String>, env: &Environment, produc
                 "product":p.as_str(),"site":resolved.config.site.as_str(),"email":resolved.config.email,
                 "credentials_file":credentials_file,
                 "token_source":resolved.token_source.as_str(),
+                "token_storage":resolved.token_storage.map(|storage| storage.as_str()),
                 "remote_verified":false
             }))
         }
@@ -115,6 +122,7 @@ fn status(site: Option<String>, email: Option<String>, env: &Environment, produc
                 "site":resolved.config.site.as_str(),"email":resolved.config.email,
                 "credentials_file":credentials_file,
                 "token_source":resolved.token_source.as_str(),
+                "token_storage":resolved.token_storage.map(|storage| storage.as_str()),
                 "remote_verified":false
             }))
         }

@@ -149,7 +149,10 @@ credentials.
 
 ### Saved credentials
 
-Jira and Confluence site, email and token remain in **plaintext** `credentials.env`:
+On **macOS**, `atl auth login` stores the API token in your login **Keychain**
+(service `atl`, account = the credentials file path). The credentials file keeps
+only site and email plus a marker line such as `ATLASSIAN_API_TOKEN_STORE=keychain`.
+On Linux and Windows, site, email and token remain in **plaintext** `credentials.env`:
 
 | Platform | Default location |
 | --- | --- |
@@ -170,7 +173,29 @@ Product-scoped credentials live in separate files in the same directory:
 `jira-credentials.env` (`JIRA_SITE`, `JIRA_EMAIL`, `JIRA_API_TOKEN`),
 `confluence-credentials.env` (`CONFLUENCE_SITE`, `CONFLUENCE_EMAIL`, `CONFLUENCE_API_TOKEN`),
 and `bitbucket-credentials.env` (`BITBUCKET_EMAIL`, `BITBUCKET_API_TOKEN`),
-with the same plaintext storage and security rules.
+with the same storage and security rules.
+
+`auth status` reports `token_storage`: `keychain`, `file` (a plaintext token line),
+or `null` when the token comes from the environment. The Keychain is read only when
+no environment variable supplies the token, so CI never touches it. A marker whose
+Keychain item is missing, locked or denied fails closed; rerun the matching
+`atl auth login` command.
+
+Login replaces any existing Keychain item rather than updating it in place, so a
+pre-created item's access settings never carry over. Deleting a credentials file
+does not delete its Keychain item; remove it with
+`security delete-generic-password -s atl -a "<credentials file path>"`.
+
+Keychain access is tied to the `atl` binary's code signature. After each rebuild or
+reinstall, macOS shows an access dialog on the next read; choose **Always Allow**.
+A command waits until the dialog is answered, including under an agent.
+
+**Migrating older plaintext files (macOS).** Plaintext token lines keep working and
+report `token_storage: "file"`. To migrate, rotate each API token in your Atlassian
+account settings, rerun `atl auth login` (with `--jira`, `--confluence` or
+`--bitbucket` for scoped files), and confirm `atl auth status` shows
+`token_storage: "keychain"`. Rotation matters because older copies of plaintext
+files may survive in backups or snapshots.
 Blank lines and `#` comment lines are allowed; values are not evaluated or expanded,
 quotes are literal, and duplicate or unknown keys are rejected.
 Do not source these files, share them, or commit them.

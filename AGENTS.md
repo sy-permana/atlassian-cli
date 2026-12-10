@@ -52,7 +52,15 @@ files relevant to the task, not the entire repository. For usage, see
   (`jira-credentials.env`/`confluence-credentials.env`/`bitbucket-credentials.env`),
   falling back to shared `ATLASSIAN_*` and `credentials.env` when unset.
   No cwd `.env` loading or shell execution.
-  Tokens are plaintext on disk: Unix directory 0700/file 0600, no symlinks.
+  On macOS, login stores tokens in the login Keychain (service `atl`, account =
+  absolute credentials file path) and the file holds a `<TOKEN_KEY>_STORE=keychain`
+  marker instead of the token. A Keychain token fills the saved-file slot; it is
+  read only when no higher-precedence token exists (never under complete env),
+  and a missing, locked or denied item fails closed. Legacy plaintext token lines
+  still load and report `token_storage:"file"`; reads never migrate. Other
+  platforms keep plaintext tokens. Files: Unix directory 0700/file 0600, no
+  symlinks. Unit tests use a `cfg(test)` in-memory keychain; integration tests
+  must never reach the real Keychain.
   Login is local-only, terminal-only and atomically replaces validated credentials.
   Bitbucket resolves email/token without requiring or validating the Jira site.
   It uses Basic auth only on individual api.bitbucket.org requests; Jira and
