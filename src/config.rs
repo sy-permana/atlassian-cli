@@ -39,6 +39,30 @@ impl TokenSource {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokenStorage {
+    File,
+    Keychain,
+}
+
+impl TokenStorage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Keychain => "keychain",
+        }
+    }
+}
+
+/// Storage of the saved slot that supplied the token; None for environment tokens.
+fn token_storage(source: TokenSource, product: &crate::credentials::Saved, shared: &crate::credentials::Saved) -> Option<TokenStorage> {
+    match source {
+        TokenSource::Saved => product.token_storage,
+        TokenSource::FallbackSaved => shared.token_storage,
+        TokenSource::Environment | TokenSource::FallbackEnvironment => None,
+    }
+}
+
 #[derive(Default)]
 pub struct Environment {
     pub site: Option<OsString>,
@@ -122,6 +146,7 @@ pub struct Account {
 pub struct ResolvedAccount {
     pub account: Account,
     pub token_source: TokenSource,
+    pub token_storage: Option<TokenStorage>,
     pub credentials_file: Option<PathBuf>,
 }
 
@@ -135,16 +160,17 @@ impl Account {
         let needs_product = (email.is_none() && env.bitbucket_email.is_none()) || env.bitbucket_token.is_none();
         let product_path = if needs_product { env.bitbucket_credentials_path()? } else { None };
         let product_saved = if needs_product {
-            crate::credentials::load_kind(product_path.as_deref(), crate::credentials::CredentialKind::Bitbucket)?
+            crate::credentials::load_kind(product_path.as_deref(), crate::credentials::CredentialKind::Bitbucket, env.bitbucket_token.is_none())?
         } else {
             crate::credentials::Saved::default()
         };
 
+        let needs_shared_token = env.bitbucket_token.is_none() && product_saved.token.is_none() && env.token.is_none();
         let needs_shared = (email.is_none() && env.bitbucket_email.is_none() && product_saved.email.is_none() && env.email.is_none())
-            || (env.bitbucket_token.is_none() && product_saved.token.is_none() && env.token.is_none());
+            || needs_shared_token;
         let shared_path = if needs_shared { env.credentials_path()? } else { None };
         let shared_saved = if needs_shared {
-            crate::credentials::load(shared_path.as_deref())?
+            crate::credentials::load_kind(shared_path.as_deref(), crate::credentials::CredentialKind::Shared, needs_shared_token)?
         } else {
             crate::credentials::Saved::default()
         };
@@ -165,12 +191,13 @@ impl Account {
         ).map_err(|_| bitbucket_configuration())?;
 
         let account = Self::from_values(resolved_email, resolved_token)?;
+        let token_storage = token_storage(token_source, &product_saved, &shared_saved);
         let credentials_file = if token_source == TokenSource::FallbackSaved {
             shared_path
         } else {
             product_path
         };
-        Ok(ResolvedAccount { account, token_source, credentials_file })
+        Ok(ResolvedAccount { account, token_source, token_storage, credentials_file })
     }
 
     pub(crate) fn from_values(email: String, token: String) -> Result<Self, Failure> {
@@ -182,12 +209,13 @@ impl Account {
 pub struct ResolvedConfig {
     pub config: Config,
     pub token_source: TokenSource,
+    pub token_storage: Option<TokenStorage>,
     pub credentials_file: Option<PathBuf>,
 }
 
-fn load_if_needed(needed: bool, path: Option<&PathBuf>, kind: crate::credentials::CredentialKind) -> Result<crate::credentials::Saved, Failure> {
+fn load_if_needed(needed: bool, path: Option<&PathBuf>, kind: crate::credentials::CredentialKind, read_token: bool) -> Result<crate::credentials::Saved, Failure> {
     if needed {
-        crate::credentials::load_kind(path.map(PathBuf::as_path), kind)
+        crate::credentials::load_kind(path.map(PathBuf::as_path), kind, read_token)
     } else {
         Ok(crate::credentials::Saved::default())
     }
@@ -217,12 +245,13 @@ impl Config {
         let needs_saved = (site.is_none() && env.site.is_none())
             || (email.is_none() && env.email.is_none()) || env.token.is_none();
         let path = if needs_saved { env.credentials_path()? } else { None };
-        let saved = load_if_needed(needs_saved, path.as_ref(), crate::credentials::CredentialKind::Shared)?;
+        let saved = load_if_needed(needs_saved, path.as_ref(), crate::credentials::CredentialKind::Shared, env.token.is_none())?;
         let (resolved_site, _) = setting_with_fallback(site, &env.site, saved.site.as_deref(), &None, None)?;
         let (resolved_email, _) = setting_with_fallback(email, &env.email, saved.email.as_deref(), &None, None)?;
         let (resolved_token, token_source) = setting_with_fallback(None, &env.token, saved.token.as_deref(), &None, None)?;
         let config = Self::from_values(resolved_site, resolved_email, resolved_token)?;
-        Ok(ResolvedConfig { config, token_source, credentials_file: path })
+        let token_storage = token_storage(token_source, &saved, &crate::credentials::Saved::default());
+        Ok(ResolvedConfig { config, token_source, token_storage, credentials_file: path })
     }
 
     pub fn resolve_product(
@@ -241,13 +270,14 @@ impl Config {
             || (email.is_none() && prod_email.is_none())
             || prod_token.is_none();
         let product_path = if needs_product { env.product_credentials_path(product)? } else { None };
-        let product_saved = load_if_needed(needs_product, product_path.as_ref(), kind)?;
+        let product_saved = load_if_needed(needs_product, product_path.as_ref(), kind, prod_token.is_none())?;
 
+        let needs_shared_token = prod_token.is_none() && product_saved.token.is_none() && env.token.is_none();
         let needs_shared = (site.is_none() && prod_site.is_none() && product_saved.site.is_none() && env.site.is_none())
             || (email.is_none() && prod_email.is_none() && product_saved.email.is_none() && env.email.is_none())
-            || (prod_token.is_none() && product_saved.token.is_none() && env.token.is_none());
+            || needs_shared_token;
         let shared_path = if needs_shared { env.credentials_path()? } else { None };
-        let shared_saved = load_if_needed(needs_shared, shared_path.as_ref(), crate::credentials::CredentialKind::Shared)?;
+        let shared_saved = load_if_needed(needs_shared, shared_path.as_ref(), crate::credentials::CredentialKind::Shared, needs_shared_token)?;
 
         let (resolved_site, _) = setting_with_fallback(
             site, prod_site, product_saved.site.as_deref(), &env.site, shared_saved.site.as_deref(),
@@ -260,12 +290,13 @@ impl Config {
         ).map_err(|_| err())?;
 
         let config = Self::from_values(resolved_site, resolved_email, resolved_token).map_err(|_| err())?;
+        let token_storage = token_storage(token_source, &product_saved, &shared_saved);
         let credentials_file = if token_source == TokenSource::FallbackSaved {
             shared_path
         } else {
             product_path
         };
-        Ok(ResolvedConfig { config, token_source, credentials_file })
+        Ok(ResolvedConfig { config, token_source, token_storage, credentials_file })
     }
 
     pub(crate) fn from_values(site: String, email: String, token: String) -> Result<Self, Failure> {

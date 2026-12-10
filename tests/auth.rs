@@ -93,6 +93,7 @@ fn environment_and_flags_override_saved_settings_without_shell_setup() {
     assert_eq!(value["data"]["site"], "https://flag.atlassian.net/");
     assert_eq!(value["data"]["email"], "flag@example.com");
     assert_eq!(value["data"]["token_source"], "environment");
+    assert!(value["data"]["token_storage"].is_null());
     let value = json(fixture.command(&["auth", "status"]).env("ATLASSIAN_EMAIL", "temporary@example.com").output().unwrap(), 0);
     assert_eq!(value["data"]["email"], "temporary@example.com");
     assert_eq!(value["data"]["token_source"], "saved");
@@ -210,6 +211,7 @@ fn product_credentials_coexist_with_distinct_status_contracts() {
         "site": "https://example.atlassian.net/",
         "email": "robot@example.com",
         "token_source": "saved",
+        "token_storage": "file",
         "credentials_file": fixture.file().to_str().unwrap(),
         "remote_verified": false,
     }));
@@ -219,6 +221,7 @@ fn product_credentials_coexist_with_distinct_status_contracts() {
         "product": "bitbucket",
         "email": "bitbucket@example.com",
         "token_source": "saved",
+        "token_storage": "file",
         "credentials_file": fixture.bitbucket_file().to_str().unwrap(),
         "remote_verified": false,
     }));
@@ -386,6 +389,7 @@ fn all_products_coexist_and_isolate_credentials() {
         "site": "https://jira.atlassian.net/",
         "email": "jira@example.com",
         "token_source": "saved",
+        "token_storage": "file",
         "credentials_file": fixture.jira_file().to_str().unwrap(),
         "remote_verified": false,
     }));
@@ -396,6 +400,7 @@ fn all_products_coexist_and_isolate_credentials() {
         "site": "https://confluence.atlassian.net/",
         "email": "confluence@example.com",
         "token_source": "saved",
+        "token_storage": "file",
         "credentials_file": fixture.confluence_file().to_str().unwrap(),
         "remote_verified": false,
     }));
@@ -405,6 +410,7 @@ fn all_products_coexist_and_isolate_credentials() {
         "product": "bitbucket",
         "email": "bitbucket@example.com",
         "token_source": "saved",
+        "token_storage": "file",
         "credentials_file": fixture.bitbucket_file().to_str().unwrap(),
         "remote_verified": false,
     }));
@@ -414,6 +420,7 @@ fn all_products_coexist_and_isolate_credentials() {
         "site": "https://example.atlassian.net/",
         "email": "robot@example.com",
         "token_source": "saved",
+        "token_storage": "file",
         "credentials_file": fixture.file().to_str().unwrap(),
         "remote_verified": false,
     }));
@@ -499,4 +506,20 @@ fn human_status_renders_confluence_and_fallback_sources() {
     for expected in ["Product: Confluence", "https://confluence.atlassian.net/", "confluence@example.com", "confluence-credentials.env", "saved credentials"] {
         assert!(text.contains(expected), "missing {expected} in {text}");
     }
+}
+
+// Real binaries must not touch the user's keychain in tests: with the token
+// supplied by the environment, a keychain marker is never read.
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_marker_is_not_read_when_the_environment_supplies_the_token() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.directory()).unwrap();
+    fs::write(fixture.jira_file(), "JIRA_SITE=https://jira.atlassian.net\nJIRA_EMAIL=jira@example.com\nJIRA_API_TOKEN_STORE=keychain\n").unwrap();
+    private(&fixture.directory(), true);
+    private(&fixture.jira_file(), false);
+    let value = json(fixture.command(&["auth", "status", "--jira"]).env("JIRA_API_TOKEN", "jira-private-token").output().unwrap(), 0);
+    assert_eq!(value["data"]["site"], "https://jira.atlassian.net/");
+    assert_eq!(value["data"]["token_source"], "environment");
+    assert!(value["data"]["token_storage"].is_null());
 }

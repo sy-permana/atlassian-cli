@@ -90,7 +90,10 @@ fn authentication(output: &mut impl Write, data: &Value, login: bool) -> io::Res
     row(output, "Email", &data["email"])?;
     row(output, "Credentials file", &data["credentials_file"])?;
     if login {
-        writeln!(output, "Token: saved as plaintext in the private credentials file.")?;
+        match data["token_storage"].as_str() {
+            Some("keychain") => writeln!(output, "Token: saved in the macOS Keychain.")?,
+            _ => writeln!(output, "Token: saved as plaintext in the private credentials file.")?,
+        }
     } else {
         let source = match data["token_source"].as_str() {
             Some("environment") => "environment (overrides the saved token)",
@@ -99,6 +102,11 @@ fn authentication(output: &mut impl Write, data: &Value, login: bool) -> io::Res
             _ => "saved credentials",
         };
         writeln!(output, "Token source: {source}")?;
+        match data["token_storage"].as_str() {
+            Some("keychain") => writeln!(output, "Token storage: macOS Keychain")?,
+            Some("file") => writeln!(output, "Token storage: plaintext credentials file")?,
+            _ => {}
+        }
     }
     writeln!(output, "Remote access: not checked.")
 }
