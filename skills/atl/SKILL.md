@@ -24,9 +24,12 @@ repository checkout, runtime dependency installation, or source-code inspection.
    `atl auth status` (shared unscoped fallback) diagnose effective credentials.
    Product-specific credentials are checked first, falling back to shared
    `ATLASSIAN_*` / `credentials.env` when unset; status is offline and never
-   exposes the token. Never read plaintext credential files, print tokens, run
-   `auth login` automatically, or broaden permissions to work around a failure.
-   Ask the user to configure access themselves if necessary.
+   exposes the token. Inspect `token_source` (for example, `fallback_environment`
+   indicates an exported `ATLASSIAN_*` env var is still in use). Never read
+   plaintext credential files, print tokens, run `auth login` automatically, or
+   broaden permissions to work around a failure. Ask the user to configure access
+   themselves with `atl auth login --jira`, `atl auth login --confluence`,
+   `atl auth login --bitbucket`, or `atl auth login` if necessary.
 4. For Jira/Confluence URLs, extract the explicit HTTPS site origin and pass it via
    `--site`; do not silently use another configured tenant. Pass Jira issue keys or
    IDs, not browse URLs. Bitbucket uses workspace/repository/ID arguments, not a
