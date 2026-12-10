@@ -77,9 +77,14 @@ fn row(output: &mut impl Write, label: &str, value: &Value) -> io::Result<()> {
 
 fn authentication(output: &mut impl Write, data: &Value, login: bool) -> io::Result<()> {
     writeln!(output, "{}", if login { "Credentials saved locally." } else { "Authentication configuration" })?;
-    if data["product"] == "bitbucket" {
-        writeln!(output, "Product: Bitbucket")?;
-    } else {
+    match data["product"].as_str() {
+        Some("jira") => writeln!(output, "Product: Jira")?,
+        Some("confluence") => writeln!(output, "Product: Confluence")?,
+        Some("bitbucket") => writeln!(output, "Product: Bitbucket")?,
+        Some(other) => { row(output, "Product", &Value::String(other.to_owned()))?; }
+        None => {}
+    }
+    if data["site"].is_string() {
         row(output, "Site", &data["site"])?;
     }
     row(output, "Email", &data["email"])?;
@@ -87,9 +92,13 @@ fn authentication(output: &mut impl Write, data: &Value, login: bool) -> io::Res
     if login {
         writeln!(output, "Token: saved as plaintext in the private credentials file.")?;
     } else {
-        writeln!(output, "Token source: {}", if data["token_source"] == "environment" {
-            "environment (overrides the saved token)"
-        } else { "saved credentials" })?;
+        let source = match data["token_source"].as_str() {
+            Some("environment") => "environment (overrides the saved token)",
+            Some("fallback_environment") => "shared ATLASSIAN_API_TOKEN environment (fallback)",
+            Some("fallback_saved") => "shared credentials.env (fallback)",
+            _ => "saved credentials",
+        };
+        writeln!(output, "Token source: {source}")?;
     }
     writeln!(output, "Remote access: not checked.")
 }

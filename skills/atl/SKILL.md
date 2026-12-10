@@ -19,11 +19,13 @@ repository checkout, runtime dependency installation, or source-code inspection.
 2. Use default JSON, not `--human`, for machine processing. Check both process exit
    status and the envelope's `ok` before consuming results. An error is not an empty
    result. Handle failures according to the described contract.
-3. Use configured authentication. `atl auth status` diagnoses Jira/Confluence;
-   use `atl auth status --bitbucket` for Bitbucket. Credentials are separate, with
-   no cross-product fallback; status is offline and never exposes the token.
-   Never read plaintext credential files, print tokens, run `auth login`
-   automatically, or broaden permissions to work around a failure.
+3. Use configured authentication. `atl auth status --jira`,
+   `atl auth status --confluence`, `atl auth status --bitbucket`, and
+   `atl auth status` (shared unscoped fallback) diagnose effective credentials.
+   Product-specific credentials are checked first, falling back to shared
+   `ATLASSIAN_*` / `credentials.env` when unset; status is offline and never
+   exposes the token. Never read plaintext credential files, print tokens, run
+   `auth login` automatically, or broaden permissions to work around a failure.
    Ask the user to configure access themselves if necessary.
 4. For Jira/Confluence URLs, extract the explicit HTTPS site origin and pass it via
    `--site`; do not silently use another configured tenant. Pass Jira issue keys or

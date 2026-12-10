@@ -3,11 +3,53 @@ use url::Url;
 
 use crate::output::Failure;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Product {
+    Jira,
+    Confluence,
+    Bitbucket,
+}
+
+impl Product {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Jira => "jira",
+            Self::Confluence => "confluence",
+            Self::Bitbucket => "bitbucket",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokenSource {
+    Environment,
+    Saved,
+    FallbackEnvironment,
+    FallbackSaved,
+}
+
+impl TokenSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Environment => "environment",
+            Self::Saved => "saved",
+            Self::FallbackEnvironment => "fallback_environment",
+            Self::FallbackSaved => "fallback_saved",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Environment {
     pub site: Option<OsString>,
     pub email: Option<OsString>,
     pub token: Option<OsString>,
+    pub jira_site: Option<OsString>,
+    pub jira_email: Option<OsString>,
+    pub jira_token: Option<OsString>,
+    pub confluence_site: Option<OsString>,
+    pub confluence_email: Option<OsString>,
+    pub confluence_token: Option<OsString>,
     pub bitbucket_email: Option<OsString>,
     pub bitbucket_token: Option<OsString>,
     pub config_dir: Option<PathBuf>,
@@ -19,6 +61,12 @@ impl Environment {
             site: std::env::var_os("ATLASSIAN_SITE"),
             email: std::env::var_os("ATLASSIAN_EMAIL"),
             token: std::env::var_os("ATLASSIAN_API_TOKEN"),
+            jira_site: std::env::var_os("JIRA_SITE"),
+            jira_email: std::env::var_os("JIRA_EMAIL"),
+            jira_token: std::env::var_os("JIRA_API_TOKEN"),
+            confluence_site: std::env::var_os("CONFLUENCE_SITE"),
+            confluence_email: std::env::var_os("CONFLUENCE_EMAIL"),
+            confluence_token: std::env::var_os("CONFLUENCE_API_TOKEN"),
             bitbucket_email: std::env::var_os("BITBUCKET_EMAIL"),
             bitbucket_token: std::env::var_os("BITBUCKET_API_TOKEN"),
             config_dir: std::env::var_os("ATL_CONFIG_DIR").map(PathBuf::from)
@@ -30,8 +78,24 @@ impl Environment {
         self.credentials_file("credentials.env")
     }
 
+    pub(crate) fn jira_credentials_path(&self) -> Result<Option<PathBuf>, Failure> {
+        self.credentials_file("jira-credentials.env")
+    }
+
+    pub(crate) fn confluence_credentials_path(&self) -> Result<Option<PathBuf>, Failure> {
+        self.credentials_file("confluence-credentials.env")
+    }
+
     pub(crate) fn bitbucket_credentials_path(&self) -> Result<Option<PathBuf>, Failure> {
         self.credentials_file("bitbucket-credentials.env")
+    }
+
+    pub(crate) fn product_credentials_path(&self, product: Product) -> Result<Option<PathBuf>, Failure> {
+        match product {
+            Product::Jira => self.jira_credentials_path(),
+            Product::Confluence => self.confluence_credentials_path(),
+            Product::Bitbucket => self.bitbucket_credentials_path(),
+        }
     }
 
     fn credentials_file(&self, name: &str) -> Result<Option<PathBuf>, Failure> {
@@ -55,17 +119,58 @@ pub struct Account {
     pub token: String,
 }
 
+pub struct ResolvedAccount {
+    pub account: Account,
+    pub token_source: TokenSource,
+    pub credentials_file: Option<PathBuf>,
+}
+
 impl Account {
-    /// Resolve Bitbucket-only credentials without reading Jira configuration.
+    /// Resolve Bitbucket credentials with fallback to shared ATLASSIAN_* / credentials.env.
     pub fn resolve(email: Option<String>, env: &Environment) -> Result<Self, Failure> {
-        let needs_saved = (email.is_none() && env.bitbucket_email.is_none()) || env.bitbucket_token.is_none();
-        let saved = if needs_saved {
-            crate::credentials::load_bitbucket(env.bitbucket_credentials_path()?.as_deref())?
-        } else { crate::credentials::Saved::default() };
-        Self::from_values(
-            setting(email, &env.bitbucket_email, saved.email.as_deref()).map_err(|_| bitbucket_configuration())?,
-            setting(None, &env.bitbucket_token, saved.token.as_deref()).map_err(|_| bitbucket_configuration())?,
-        )
+        Self::resolve_with_source(email, env).map(|resolved| resolved.account)
+    }
+
+    pub(crate) fn resolve_with_source(email: Option<String>, env: &Environment) -> Result<ResolvedAccount, Failure> {
+        let needs_product = (email.is_none() && env.bitbucket_email.is_none()) || env.bitbucket_token.is_none();
+        let product_path = if needs_product { env.bitbucket_credentials_path()? } else { None };
+        let product_saved = if needs_product {
+            crate::credentials::load_kind(product_path.as_deref(), crate::credentials::CredentialKind::Bitbucket)?
+        } else {
+            crate::credentials::Saved::default()
+        };
+
+        let needs_shared = (email.is_none() && env.bitbucket_email.is_none() && product_saved.email.is_none() && env.email.is_none())
+            || (env.bitbucket_token.is_none() && product_saved.token.is_none() && env.token.is_none());
+        let shared_path = if needs_shared { env.credentials_path()? } else { None };
+        let shared_saved = if needs_shared {
+            crate::credentials::load(shared_path.as_deref())?
+        } else {
+            crate::credentials::Saved::default()
+        };
+
+        let (resolved_email, _) = setting_with_fallback(
+            email,
+            &env.bitbucket_email,
+            product_saved.email.as_deref(),
+            &env.email,
+            shared_saved.email.as_deref(),
+        ).map_err(|_| bitbucket_configuration())?;
+        let (resolved_token, token_source) = setting_with_fallback(
+            None,
+            &env.bitbucket_token,
+            product_saved.token.as_deref(),
+            &env.token,
+            shared_saved.token.as_deref(),
+        ).map_err(|_| bitbucket_configuration())?;
+
+        let account = Self::from_values(resolved_email, resolved_token)?;
+        let credentials_file = if token_source == TokenSource::FallbackSaved {
+            shared_path
+        } else {
+            product_path
+        };
+        Ok(ResolvedAccount { account, token_source, credentials_file })
     }
 
     pub(crate) fn from_values(email: String, token: String) -> Result<Self, Failure> {
@@ -74,9 +179,15 @@ impl Account {
     }
 }
 
-fn load_if_needed(needed: bool, env: &Environment) -> Result<crate::credentials::Saved, Failure> {
+pub struct ResolvedConfig {
+    pub config: Config,
+    pub token_source: TokenSource,
+    pub credentials_file: Option<PathBuf>,
+}
+
+fn load_if_needed(needed: bool, path: Option<&PathBuf>, kind: crate::credentials::CredentialKind) -> Result<crate::credentials::Saved, Failure> {
     if needed {
-        crate::credentials::load(env.credentials_path()?.as_deref())
+        crate::credentials::load_kind(path.map(PathBuf::as_path), kind)
     } else {
         Ok(crate::credentials::Saved::default())
     }
@@ -95,14 +206,66 @@ impl Config {
         email: Option<String>,
         env: &Environment,
     ) -> Result<Self, Failure> {
+        Self::resolve_shared(site, email, env).map(|resolved| resolved.config)
+    }
+
+    pub(crate) fn resolve_shared(
+        site: Option<String>,
+        email: Option<String>,
+        env: &Environment,
+    ) -> Result<ResolvedConfig, Failure> {
         let needs_saved = (site.is_none() && env.site.is_none())
             || (email.is_none() && env.email.is_none()) || env.token.is_none();
-        let saved = load_if_needed(needs_saved, env)?;
-        Self::from_values(
-            setting(site, &env.site, saved.site.as_deref())?,
-            setting(email, &env.email, saved.email.as_deref())?,
-            setting(None, &env.token, saved.token.as_deref())?,
-        )
+        let path = if needs_saved { env.credentials_path()? } else { None };
+        let saved = load_if_needed(needs_saved, path.as_ref(), crate::credentials::CredentialKind::Shared)?;
+        let (resolved_site, _) = setting_with_fallback(site, &env.site, saved.site.as_deref(), &None, None)?;
+        let (resolved_email, _) = setting_with_fallback(email, &env.email, saved.email.as_deref(), &None, None)?;
+        let (resolved_token, token_source) = setting_with_fallback(None, &env.token, saved.token.as_deref(), &None, None)?;
+        let config = Self::from_values(resolved_site, resolved_email, resolved_token)?;
+        Ok(ResolvedConfig { config, token_source, credentials_file: path })
+    }
+
+    pub fn resolve_product(
+        product: Product,
+        site: Option<String>,
+        email: Option<String>,
+        env: &Environment,
+    ) -> Result<ResolvedConfig, Failure> {
+        let (prod_site, prod_email, prod_token, kind) = match product {
+            Product::Jira => (&env.jira_site, &env.jira_email, &env.jira_token, crate::credentials::CredentialKind::Jira),
+            Product::Confluence => (&env.confluence_site, &env.confluence_email, &env.confluence_token, crate::credentials::CredentialKind::Confluence),
+            Product::Bitbucket => return Err(bitbucket_configuration()),
+        };
+        let err = || product_configuration(product);
+        let needs_product = (site.is_none() && prod_site.is_none())
+            || (email.is_none() && prod_email.is_none())
+            || prod_token.is_none();
+        let product_path = if needs_product { env.product_credentials_path(product)? } else { None };
+        let product_saved = load_if_needed(needs_product, product_path.as_ref(), kind)?;
+
+        let needs_shared = (site.is_none() && prod_site.is_none() && product_saved.site.is_none() && env.site.is_none())
+            || (email.is_none() && prod_email.is_none() && product_saved.email.is_none() && env.email.is_none())
+            || (prod_token.is_none() && product_saved.token.is_none() && env.token.is_none());
+        let shared_path = if needs_shared { env.credentials_path()? } else { None };
+        let shared_saved = load_if_needed(needs_shared, shared_path.as_ref(), crate::credentials::CredentialKind::Shared)?;
+
+        let (resolved_site, _) = setting_with_fallback(
+            site, prod_site, product_saved.site.as_deref(), &env.site, shared_saved.site.as_deref(),
+        ).map_err(|_| err())?;
+        let (resolved_email, _) = setting_with_fallback(
+            email, prod_email, product_saved.email.as_deref(), &env.email, shared_saved.email.as_deref(),
+        ).map_err(|_| err())?;
+        let (resolved_token, token_source) = setting_with_fallback(
+            None, prod_token, product_saved.token.as_deref(), &env.token, shared_saved.token.as_deref(),
+        ).map_err(|_| err())?;
+
+        let config = Self::from_values(resolved_site, resolved_email, resolved_token).map_err(|_| err())?;
+        let credentials_file = if token_source == TokenSource::FallbackSaved {
+            shared_path
+        } else {
+            product_path
+        };
+        Ok(ResolvedConfig { config, token_source, credentials_file })
     }
 
     pub(crate) fn from_values(site: String, email: String, token: String) -> Result<Self, Failure> {
@@ -115,20 +278,48 @@ fn configuration() -> Failure {
     Failure::new("configuration", "Missing or invalid credentials. Run atl auth login, or supply ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN. Jira also requires ATLASSIAN_SITE.", 2)
 }
 
-fn bitbucket_configuration() -> Failure {
-    Failure::new("configuration", "Missing or invalid Bitbucket credentials. Run atl auth login --bitbucket, or supply BITBUCKET_EMAIL and BITBUCKET_API_TOKEN. Jira/Confluence credentials are not used.", 2)
+fn product_configuration(product: Product) -> Failure {
+    match product {
+        Product::Jira => Failure::new("configuration", "Missing or invalid Jira credentials. Run atl auth login --jira (or atl auth login for shared fallback), or supply JIRA_SITE/JIRA_EMAIL/JIRA_API_TOKEN or ATLASSIAN_*.", 2),
+        Product::Confluence => Failure::new("configuration", "Missing or invalid Confluence credentials. Run atl auth login --confluence (or atl auth login for shared fallback), or supply CONFLUENCE_SITE/CONFLUENCE_EMAIL/CONFLUENCE_API_TOKEN or ATLASSIAN_*.", 2),
+        Product::Bitbucket => bitbucket_configuration(),
+    }
 }
 
-fn setting(explicit: Option<String>, fallback: &Option<OsString>, saved: Option<&str>) -> Result<String, Failure> {
-    let value = match (explicit, fallback) {
-        (Some(value), _) => value,
-        (None, Some(value)) => value.to_str().ok_or_else(configuration)?.to_owned(),
-        (None, None) => saved.ok_or_else(configuration)?.to_owned(),
-    };
-    if value.trim().is_empty() {
-        return Err(configuration());
+fn bitbucket_configuration() -> Failure {
+    Failure::new("configuration", "Missing or invalid Bitbucket credentials. Run atl auth login --bitbucket (or atl auth login for shared fallback), or supply BITBUCKET_EMAIL/BITBUCKET_API_TOKEN or ATLASSIAN_EMAIL/ATLASSIAN_API_TOKEN.", 2)
+}
+
+fn setting_with_fallback(
+    explicit: Option<String>,
+    product_env: &Option<OsString>,
+    product_saved: Option<&str>,
+    shared_env: &Option<OsString>,
+    shared_saved: Option<&str>,
+) -> Result<(String, TokenSource), Failure> {
+    if let Some(value) = explicit {
+        if value.trim().is_empty() { return Err(configuration()); }
+        return Ok((value, TokenSource::Environment));
     }
-    Ok(value)
+    if let Some(value) = product_env {
+        let value = value.to_str().ok_or_else(configuration)?.to_owned();
+        if value.trim().is_empty() { return Err(configuration()); }
+        return Ok((value, TokenSource::Environment));
+    }
+    if let Some(value) = product_saved {
+        if value.trim().is_empty() { return Err(configuration()); }
+        return Ok((value.to_owned(), TokenSource::Saved));
+    }
+    if let Some(value) = shared_env {
+        let value = value.to_str().ok_or_else(configuration)?.to_owned();
+        if value.trim().is_empty() { return Err(configuration()); }
+        return Ok((value, TokenSource::FallbackEnvironment));
+    }
+    if let Some(value) = shared_saved {
+        if value.trim().is_empty() { return Err(configuration()); }
+        return Ok((value.to_owned(), TokenSource::FallbackSaved));
+    }
+    Err(configuration())
 }
 
 fn validate_site(value: &str) -> Result<Url, Failure> {
