@@ -85,6 +85,14 @@ fn invalid_arguments_are_redacted_even_with_synthetic_configuration() {
         vec!["bitbucket","pr","get","private-marker/repo","repo","42"],
         vec!["bitbucket","pr","create","workspace","repo","--source","same","--destination","same","--title","private-marker","--execute"],
         vec!["bitbucket","pr","reply","workspace","repo","42","--parent-id","0","--content","private-marker","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--to","12","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--from","3","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","src/private-marker.rs","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","/src/private-marker.rs","--to","12","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","","--to","12","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","src/private-marker.rs","--to","0","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","src/private-marker.rs","--from","0","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","src/private-marker.rs","--to","-1","--execute"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_atl"))
             .args(&args).env_clear().env("ATLASSIAN_SITE","https://example.atlassian.net")
@@ -419,6 +427,32 @@ fn bitbucket_descriptions_match_the_command_parser_and_document_write_recovery()
             assert!(data["semantics"]["recovery"].as_str().unwrap().contains("no search or automatic resend"));
         }
     }
+}
+
+#[test]
+fn bitbucket_comment_add_description_matches_parser_and_documents_inline_anchor() {
+    use clap::CommandFactory;
+    let root = atlassian_cli::cli::Cli::command();
+    let command = root.find_subcommand("bitbucket").unwrap().find_subcommand("pr").unwrap()
+        .find_subcommand("comment").unwrap().find_subcommand("add").unwrap();
+    let data = json_output(&invoke(&["tools","describe","bitbucket.pr.comment.add"]))["data"].clone();
+    let described: std::collections::BTreeSet<_> = data["parameters"].as_array().unwrap().iter()
+        .map(|parameter| parameter["name"].as_str().unwrap().trim_start_matches("--").to_ascii_lowercase().replace('_', "-")).collect();
+    let parsed: std::collections::BTreeSet<_> = command.get_arguments()
+        .filter(|argument| !["site","email","human","help","version"].contains(&argument.get_id().as_str()))
+        .map(|argument| argument.get_long().unwrap_or(argument.get_id().as_str()).replace('_', "-")).collect();
+    assert_eq!(described, parsed);
+    for name in ["path","to","from"] { assert!(described.contains(name), "missing {name}"); }
+    assert!(data["usage"].as_str().unwrap().contains("[--path <FILE> [--to <LINE>] [--from <LINE>]]"));
+    assert!(data["semantics"]["preconditions"].as_str().unwrap().contains("inline comment when --path is given"));
+    assert!(data["semantics"]["readback"].as_str().unwrap().contains("inline.path"));
+    let inline = data["examples"].as_array().unwrap().iter()
+        .find(|example| example["argv"].as_array().unwrap().iter().any(|arg| arg == "--path")).expect("inline example");
+    let args: Vec<&str> = inline["argv"].as_array().unwrap().iter().map(|value| value.as_str().unwrap()).collect();
+    assert!(args.ends_with(&["--content","Example comment","--path","src/example.rs","--to","12"]), "{args:?}");
+    let help = String::from_utf8(invoke(&["bitbucket","pr","comment","add","--help"]).stdout).unwrap();
+    for text in ["--path <FILE>", "--to <LINE>", "--from <LINE>", "inline comment"] { assert!(help.contains(text), "help missing {text}: {help}"); }
+    assert!(!help.contains("not a reply or inline comment"));
 }
 
 #[test]

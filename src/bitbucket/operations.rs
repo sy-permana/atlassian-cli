@@ -17,6 +17,12 @@ fn reviewers(values: &[String]) -> Result<(), Failure> {
     for value in values { if !seen.insert(reviewer_id(value)?) { return Err(arguments()); } }
     Ok(())
 }
+fn inline_anchor(path: Option<&str>, to: Option<u64>, from: Option<u64>) -> Result<(), Failure> {
+    let Some(path) = path else { return if to.is_none() && from.is_none() { Ok(()) } else { Err(arguments()) }; };
+    if path.trim().is_empty() || path.starts_with('/') || path.chars().any(char::is_control)
+        || (to.is_none() && from.is_none()) || to == Some(0) || from == Some(0) { return Err(arguments()); }
+    Ok(())
+}
 fn prepared_text(raw: &mut Option<String>, file: &mut Option<PathBuf>, required: bool) -> Result<(), Failure> {
     text_arguments(raw.as_deref(), file.as_deref(), required)?;
     if let Some(path) = file.take() { *raw = load_text(None, Some(&path), required)?; }
@@ -51,8 +57,9 @@ pub(super) fn validate_pr(command: &PrCommand) -> Result<(), Failure> {
             CommentCommand::Get { workspace, repo, pr_id, comment_id } => {
                 id(*pr_id)?; id(*comment_id)?; (workspace, repo)
             }
-            CommentCommand::Add { workspace, repo, pr_id, content, content_file, .. } => {
-                id(*pr_id)?; text_arguments(content.as_deref(), content_file.as_deref(), true)?; (workspace, repo)
+            CommentCommand::Add { workspace, repo, pr_id, content, content_file, path, to, from, .. } => {
+                id(*pr_id)?; text_arguments(content.as_deref(), content_file.as_deref(), true)?;
+                inline_anchor(path.as_deref(), *to, *from)?; (workspace, repo)
             }
             CommentCommand::Edit { workspace, repo, pr_id, comment_id, content, content_file, .. } => {
                 id(*pr_id)?; id(*comment_id)?;
@@ -206,10 +213,15 @@ pub(super) fn run(command: &BitbucketCommand, account: &Account, transport: &Tra
             }
             PrCommand::Comment { command: CommentCommand::Get { workspace, repo, pr_id, comment_id } } =>
                 read_comment(transport, account, workspace, repo, *pr_id, *comment_id)?,
-            PrCommand::Comment { command: CommentCommand::Add { workspace, repo, pr_id, content, execute, .. } } => {
+            PrCommand::Comment { command: CommentCommand::Add { workspace, repo, pr_id, content, path, to, from, execute, .. } } => {
                 let before = get_pr(transport, account, workspace, repo, *pr_id)?;
-                return write(pr.operation(), account, transport, workspace, repo, *pr_id, Target::NewComment, *execute,
-                    json!({"content":{"raw":content.as_ref().expect("prepared content")}}), before);
+                let mut body = json!({"content":{"raw":content.as_ref().expect("prepared content")}});
+                if let Some(path) = path {
+                    body["inline"] = json!({"path":path});
+                    if let Some(line) = to { body["inline"]["to"] = json!(line); }
+                    if let Some(line) = from { body["inline"]["from"] = json!(line); }
+                }
+                return write(pr.operation(), account, transport, workspace, repo, *pr_id, Target::NewComment, *execute, body, before);
             }
             PrCommand::Comment { command: CommentCommand::Edit { workspace, repo, pr_id, comment_id, content, execute, .. } } => {
                 let pull_request = get_pr(transport, account, workspace, repo, *pr_id)?;
@@ -244,7 +256,11 @@ fn matches_comment(after: &Value, body: &Value, before: Option<&Value>) -> bool 
         && after.pointer("/content/raw") == body.pointer("/content/raw")
         && match before {
             Some(before) => ["parent", "inline", "resolution", "pending"].iter().all(|key| metadata(after, key) == metadata(before, key)),
-            None => metadata(after, "parent").is_none() && metadata(after, "inline").is_none(),
+            None => metadata(after, "parent").is_none() && match body.get("inline").and_then(Value::as_object) {
+                // Compare only the anchor keys that were sent; the provider adds its own inline fields.
+                Some(sent) => sent.iter().all(|(key, value)| after.pointer(&format!("/inline/{key}")) == Some(value)),
+                None => metadata(after, "inline").is_none(),
+            },
         }
 }
 #[allow(clippy::too_many_arguments)]

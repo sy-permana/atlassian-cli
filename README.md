@@ -10,7 +10,8 @@ Essential automation coverage:
 - **Jira:** JQL search; read/create/update/assign issues; project, field and
   assignable-user discovery; read/add/edit comments; guarded status transitions.
 - **Bitbucket:** repositories and branches; PR list/details/diff/create/update;
-  comments and threaded replies; read-only pipeline status, steps and logs.
+  comments, file/line-anchored inline comments and threaded replies; read-only
+  pipeline status, steps and logs.
 - **Confluence:** spaces and CQL search; read/create/version-checked page updates;
   footer and inline comments, replies and text-anchored inline comment creation.
 
@@ -334,6 +335,21 @@ bypass a denial.
 Repository and branch discovery, PR listing and PR diffs provide context before
 writing. PR updates and comment creation/edits use the same preview-first workflow
 as existing creation/replies. Omitted editable fields are left unchanged.
+
+Add a top-level PR comment, or anchor it to a file line with `--path`:
+
+```sh
+atl --human bitbucket pr comment add example-workspace example-repo 42 \
+  --content "Consider extracting this." --path src/example.rs --to 12
+```
+
+`--path` is the repository-relative file path (no leading slash). `--to` is a
+line in the new version of the file; `--from` is a line in the old version, for
+removed lines. `--path` requires at least one of them, and lines must be positive.
+Without these flags the request is a plain top-level comment, unchanged. The
+preview shows the exact `inline` anchor; after `--execute`, readback must return
+the same path and each sent line. Multi-line ranges are not supported; reply to an
+inline comment with `pr reply`.
 
 PR diffs are constructed from freshly observed source/destination commit hashes
 using the repository diff API. This avoids the redirecting PR diff endpoint and

@@ -10,7 +10,7 @@ const TOOLS: &[Tool] = &[
     Tool { name:"bitbucket.pr.diff", description:"Read a topic diff from freshly resolved immutable PR commit hashes, without following the PR diff redirect.", usage:"atl bitbucket pr diff <WORKSPACE> <REPO> <PR_ID>", write:false },
     Tool { name:"bitbucket.pr.update", description:"Preview selected title, description, reviewer-set or draft changes on an OPEN PR; execute once and independently verify.", usage:"atl bitbucket pr update <WORKSPACE> <REPO> <PR_ID> [--title <TITLE>] [--description <TEXT> | --description-file <PATH>] [--reviewer <UUID> | --clear-reviewers] [--draft <true|false>] [--execute]", write:true },
     Tool { name:"bitbucket.pr.comment.get", description:"Read one PR comment with parent, inline and thread metadata intact.", usage:"atl bitbucket pr comment get <WORKSPACE> <REPO> <PR_ID> <COMMENT_ID>", write:false },
-    Tool { name:"bitbucket.pr.comment.add", description:"Preview a new top-level PR comment; execute once and verify only its returned immutable ID.", usage:"atl bitbucket pr comment add <WORKSPACE> <REPO> <PR_ID> (--content <TEXT> | --content-file <PATH>) [--execute]", write:true },
+    Tool { name:"bitbucket.pr.comment.add", description:"Preview a new top-level or inline PR comment; execute once and verify only its returned immutable ID.", usage:"atl bitbucket pr comment add <WORKSPACE> <REPO> <PR_ID> (--content <TEXT> | --content-file <PATH>) [--path <FILE> [--to <LINE>] [--from <LINE>]] [--execute]", write:true },
     Tool { name:"bitbucket.pr.comment.edit", description:"Preview a content-only edit to a live PR comment; preserve parent, inline anchor and thread metadata.", usage:"atl bitbucket pr comment edit <WORKSPACE> <REPO> <PR_ID> <COMMENT_ID> (--content <TEXT> | --content-file <PATH>) [--execute]", write:true },
     Tool { name:"bitbucket.pipeline.list", description:"Read one page of repository pipeline statuses; never trigger builds.", usage:"atl bitbucket pipeline list <WORKSPACE> <REPO> [--page <PAGE>] [--pagelen <PAGELEN>]", write:false },
     Tool { name:"bitbucket.pipeline.get", description:"Read one pipeline's provider status and metadata.", usage:"atl bitbucket pipeline get <WORKSPACE> <REPO> <PIPELINE_UUID>", write:false },
@@ -67,6 +67,13 @@ pub fn describe(name: &str) -> Option<Value> {
             parameter("--content-file", "option", "path", false, "Explicit UTF-8 file loaded once before credentials/network; not stdin. Same required content rules; exclusive with --content."),
         ]);
     }
+    if name == "bitbucket.pr.comment.add" {
+        params.extend([
+            parameter("--path", "option", "string", false, "Repository-relative file path; sends inline.path. Requires --to and/or --from. Nonblank; no leading slash or control characters. Omitted: top-level comment, no inline field sent."),
+            parameter("--to", "option", "integer", false, "Positive line number in the new version of the file; sends inline.to. Requires --path."),
+            parameter("--from", "option", "integer", false, "Positive line number in the old version of the file, for removed lines; sends inline.from. Requires --path."),
+        ]);
+    }
     if tool.write { params.push(json!({"name":"--execute","kind":"flag","type":"boolean","required":false,"default":false,"rule":"Preview otherwise. Sends at most one write after fresh preflight. Does not grant user authorization."})); }
     data["parameters"] = json!(params);
     data["output"] = json!({"data_shape":if tool.write {
@@ -79,13 +86,13 @@ pub fn describe(name: &str) -> Option<Value> {
         data["semantics"]["write_success_http_status"] = json!(if name.ends_with(".add") {201} else {200});
         data["semantics"]["preview"] = json!("Fresh read-only preflight on every invocation, including execute; not atomic compare-and-swap. Preview never writes.");
         data["semantics"]["readback"] = json!(if name.ends_with(".add") {
-            "Exactly one constructed GET only after documented HTTP 201 with usable positive created ID. Unknown ID: exit 4 without search/retry. Verify raw content, nondeleted state and absence of parent/inline anchor."
+            "Exactly one constructed GET only after documented HTTP 201 with usable positive created ID. Unknown ID: exit 4 without search/retry. Verify raw content, nondeleted state and absence of parent. Without --path the inline anchor must be absent; with --path the returned inline.path and each sent inline.to/inline.from must match (other provider inline fields are allowed)."
         } else { "Exactly one independently constructed known-ID GET after every PUT, including HTTP/timeout/disconnect errors. Success requires HTTP 200 write response with matching immutable ID AND requested fields on readback. An uncertain write stays exit 4 even if desired state is observed." });
         if name == "bitbucket.pr.update" {
             data["semantics"]["preconditions"] = json!("Fresh matching PR identity and state OPEN. At least one editable field must be selected. Only selected fields are sent. Reviewer UUID sets must match exactly on readback; other provider-added fields are allowed.");
         } else if name.ends_with(".edit") {
             data["semantics"]["preconditions"] = json!("Fresh matching PR and comment identities; deleted:false required. PUT sends content.raw only. Readback must retain parent, inline, resolution and pending metadata from fresh preflight.");
-        } else { data["semantics"]["preconditions"] = json!("Fresh matching PR identity. New top-level comment only; replies use bitbucket.pr.reply and retain their existing post_* outcome."); }
+        } else { data["semantics"]["preconditions"] = json!("Fresh matching PR identity. New top-level comment, or a new inline comment when --path is given (single line; no ranges). Replies use bitbucket.pr.reply and retain their existing post_* outcome."); }
     }
     if name == "bitbucket.pr.diff" {
         data["semantics"]["diff"] = json!("Fresh PR GET resolves hex source/destination commit hashes; GET repository /diff/{source}..{destination}?topic=true. Provider spec direction is opposite git diff. Topic diff compares source against source/destination merge base. No PR /diff redirect, links or Location followed. Non-UTF-8 response is invalid_response.");
@@ -120,6 +127,12 @@ pub fn describe(name: &str) -> Option<Value> {
     if name == "bitbucket.pr.update" { argv.extend(["--title", "Example revised title", "--draft", "false"]); }
     if matches!(name, "bitbucket.pr.comment.add" | "bitbucket.pr.comment.edit") { argv.extend(["--content", "Example comment"]); }
     if paged { argv.extend(["--page", "1", "--pagelen", "20"]); }
-    data["examples"] = json!([{"note":"Synthetic input only; not live verification evidence. Writes preview by default.","argv":argv}]);
+    let note = "Synthetic input only; not live verification evidence. Writes preview by default.";
+    let mut examples = vec![json!({"note":note,"argv":argv.clone()})];
+    if name == "bitbucket.pr.comment.add" {
+        argv.extend(["--path", "src/example.rs", "--to", "12"]);
+        examples.push(json!({"note":format!("{note} Inline comment on line 12 of the new file."),"argv":argv}));
+    }
+    data["examples"] = json!(examples);
     Some(data)
 }
