@@ -113,17 +113,17 @@ pub enum PrCommand {
 #[derive(Subcommand, Debug, Clone)]
 pub enum CommentCommand {
     Get { workspace: String, repo: String, pr_id: u64, comment_id: u64 },
-    /// Preview a top-level comment, or an inline comment anchored with --path and --to/--from (not a reply)
+    /// Preview a top-level comment, or an inline comment anchored with --path and --to or --from (not a reply)
     #[command(after_help = CREDENTIAL_HELP)]
     Add {
         workspace: String, repo: String, pr_id: u64,
         #[arg(long, required_unless_present = "content_file", conflicts_with = "content_file")] content: Option<String>,
         #[arg(long)] content_file: Option<PathBuf>,
-        /// Repository-relative file path for an inline comment; requires --to and/or --from
+        /// Repository-relative file path for an inline comment; requires exactly one of --to or --from
         #[arg(long, value_name = "FILE")] path: Option<String>,
-        /// Positive line number in the new version of the file; requires --path
+        /// Positive line number in the new version of the file; requires --path; exclusive with --from
         #[arg(long, value_name = "LINE")] to: Option<u64>,
-        /// Positive line number in the old version of the file, for removed lines; requires --path
+        /// Positive line number in the old version of the file, for removed lines; requires --path; exclusive with --to
         #[arg(long, value_name = "LINE")] from: Option<u64>,
         #[arg(long)] execute: bool,
     },

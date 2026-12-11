@@ -19,8 +19,9 @@ fn reviewers(values: &[String]) -> Result<(), Failure> {
 }
 fn inline_anchor(path: Option<&str>, to: Option<u64>, from: Option<u64>) -> Result<(), Failure> {
     let Some(path) = path else { return if to.is_none() && from.is_none() { Ok(()) } else { Err(arguments()) }; };
-    if path.trim().is_empty() || path.starts_with('/') || path.chars().any(char::is_control)
-        || (to.is_none() && from.is_none()) || to == Some(0) || from == Some(0) { return Err(arguments()); }
+    // Exactly one line: Bitbucket's docs show `to` nulled when `from` is also sent, which readback would report as unverified.
+    if path.trim().is_empty() || path != path.trim() || path.starts_with('/') || path.starts_with("./") || path.contains('\\')
+        || path.chars().any(char::is_control) || to.is_some() == from.is_some() || to == Some(0) || from == Some(0) { return Err(arguments()); }
     Ok(())
 }
 fn prepared_text(raw: &mut Option<String>, file: &mut Option<PathBuf>, required: bool) -> Result<(), Failure> {

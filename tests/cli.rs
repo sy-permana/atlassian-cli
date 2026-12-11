@@ -93,6 +93,8 @@ fn invalid_arguments_are_redacted_even_with_synthetic_configuration() {
         vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","src/private-marker.rs","--to","0","--execute"],
         vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","src/private-marker.rs","--from","0","--execute"],
         vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","src/private-marker.rs","--to","-1","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","src/private-marker.rs","--to","12","--from","3","--execute"],
+        vec!["bitbucket","pr","comment","add","workspace","repo","42","--content","Example","--path","./src/private-marker.rs","--to","12","--execute"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_atl"))
             .args(&args).env_clear().env("ATLASSIAN_SITE","https://example.atlassian.net")
@@ -443,7 +445,7 @@ fn bitbucket_comment_add_description_matches_parser_and_documents_inline_anchor(
         .map(|argument| argument.get_long().unwrap_or(argument.get_id().as_str()).replace('_', "-")).collect();
     assert_eq!(described, parsed);
     for name in ["path","to","from"] { assert!(described.contains(name), "missing {name}"); }
-    assert!(data["usage"].as_str().unwrap().contains("[--path <FILE> [--to <LINE>] [--from <LINE>]]"));
+    assert!(data["usage"].as_str().unwrap().contains("[--path <FILE> (--to <LINE> | --from <LINE>)]"));
     assert!(data["semantics"]["preconditions"].as_str().unwrap().contains("inline comment when --path is given"));
     assert!(data["semantics"]["readback"].as_str().unwrap().contains("inline.path"));
     let inline = data["examples"].as_array().unwrap().iter()

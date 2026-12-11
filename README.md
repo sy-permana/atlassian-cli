@@ -343,12 +343,13 @@ atl --human bitbucket pr comment add example-workspace example-repo 42 \
   --content "Consider extracting this." --path src/example.rs --to 12
 ```
 
-`--path` is the repository-relative file path (no leading slash). `--to` is a
-line in the new version of the file; `--from` is a line in the old version, for
-removed lines. `--path` requires at least one of them, and lines must be positive.
+`--path` is the repository-relative file path, as shown by `pr diff` (no leading
+slash or `./`). `--to` is a line in the new version of the file; `--from` is a line
+in the old version, for removed lines. `--path` requires exactly one of them, and
+lines must be positive.
 Without these flags the request is a plain top-level comment, unchanged. The
 preview shows the exact `inline` anchor; after `--execute`, readback must return
-the same path and each sent line. Multi-line ranges are not supported; reply to an
+the same path and the sent line. Multi-line ranges are not supported; reply to an
 inline comment with `pr reply`.
 
 PR diffs are constructed from freshly observed source/destination commit hashes

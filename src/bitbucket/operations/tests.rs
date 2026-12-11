@@ -178,7 +178,7 @@ fn comment_add_without_inline_flags_sends_no_inline_field() {
 }
 #[test]
 fn inline_comment_preview_shows_only_the_requested_anchor_without_writes() {
-    for (to,from,inline) in [(Some(12),None,json!({"path":"src/example.rs","to":12})),(None,Some(3),json!({"path":"src/example.rs","from":3})),(Some(12),Some(3),json!({"path":"src/example.rs","to":12,"from":3}))] {
+    for (to,from,inline) in [(Some(12),None,json!({"path":"src/example.rs","to":12})),(None,Some(3),json!({"path":"src/example.rs","from":3}))] {
         let mut fixture=Fixture::new(); fixture.forbid_writes(); fixture.response("GET",&format!("{ROOT}/pullrequests/7"),Matcher::Missing,pr());
         let out=fixture.run(inline_add("src/example.rs",to,from,false)); assert_eq!(out.exit_code,0,"{}",out.value);
         let mut body=comment_body(); body["inline"]=inline;
@@ -198,13 +198,13 @@ fn inline_comment_posts_anchor_once_and_verifies_sent_anchor_fields_on_readback(
 }
 #[test]
 fn inline_comment_readback_with_wrong_or_missing_anchor_is_not_verified() {
-    let mut body=comment_body(); body["inline"]=json!({"path":"src/example.rs","to":12,"from":3});
-    for inline in [Value::Null,json!({"path":"src/other.rs","to":12,"from":3}),json!({"path":"src/example.rs","to":13,"from":3}),json!({"path":"src/example.rs","to":12,"from":null}),json!({"path":"src/example.rs","from":3})] {
+    let mut body=comment_body(); body["inline"]=json!({"path":"src/example.rs","from":3});
+    for inline in [Value::Null,json!({"path":"src/other.rs","to":null,"from":3}),json!({"path":"src/example.rs","to":null,"from":4}),json!({"path":"src/example.rs","to":3,"from":null}),json!({"path":"src/example.rs"})] {
         let mut after=added(); after["inline"]=inline;
         let mut fixture=Fixture::new(); fixture.response("GET",&format!("{ROOT}/pullrequests/7"),Matcher::Missing,pr());
         fixture.raw("POST",&format!("{ROOT}/pullrequests/7/comments"),Matcher::Missing,"application/json",201,"{\"id\":19}",Some(body.clone()));
         fixture.response("GET",&format!("{ROOT}/pullrequests/7/comments/19"),Matcher::Missing,after);
-        let out=fixture.run(inline_add("src/example.rs",Some(12),Some(3),true)); assert_error(&out,4,"write_not_verified");
+        let out=fixture.run(inline_add("src/example.rs",None,Some(3),true)); assert_error(&out,4,"write_not_verified");
         assert_eq!(out.value["data"]["verification_error"],"content_mismatch"); fixture.assert();
     }
 }
@@ -215,7 +215,8 @@ fn invalid_inline_anchors_fail_before_any_network() {
         let mut command=add(true); if let BitbucketCommand::Pr { command:PrCommand::Comment { command:CommentCommand::Add { to:t,from:f,.. } } }=&mut command { *t=to; *f=from; } invalids.push(command);
     }
     invalids.push(inline_add("src/example.rs",None,None,true));
-    for path in [""," \t","/src/example.rs","src/private-path\0.rs","src/private-path\n.rs"] { invalids.push(inline_add(path,Some(12),None,true)); }
+    for path in [""," \t","/src/example.rs","./src/example.rs"," src/example.rs","src/example.rs ","src\\example.rs","src/private-path\0.rs","src/private-path\n.rs"] { invalids.push(inline_add(path,Some(12),None,true)); }
+    invalids.push(inline_add("src/example.rs",Some(12),Some(3),true));
     invalids.push(inline_add("src/example.rs",Some(0),None,true));
     invalids.push(inline_add("src/example.rs",None,Some(0),true));
     invalids.push(inline_add("src/example.rs",Some(12),Some(0),true));
