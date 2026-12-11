@@ -24,7 +24,12 @@ fn update(execute: bool) -> BitbucketCommand {
 fn update_body() -> Value { json!({"title":"After","description":"","draft":true,"reviewers":[{"uuid":format!("{{{UUID}}}")}]}) }
 fn add(execute: bool) -> BitbucketCommand {
     wrap(PrCommand::Comment { command:CommentCommand::Add { workspace:"team".into(), repo:"repo".into(), pr_id:7,
-        content:Some("After\n\ttext".into()), content_file:None, execute } })
+        content:Some("After\n\ttext".into()), content_file:None, path:None, to:None, from:None, execute } })
+}
+fn inline_add(path: &str, to: Option<u64>, from: Option<u64>, execute: bool) -> BitbucketCommand {
+    let mut command=add(execute);
+    if let BitbucketCommand::Pr { command:PrCommand::Comment { command:CommentCommand::Add { path:p,to:t,from:f,.. } } }=&mut command { *p=Some(path.into()); *t=to; *f=from; }
+    command
 }
 fn edit(execute: bool) -> BitbucketCommand {
     wrap(PrCommand::Comment { command:CommentCommand::Edit { workspace:"team".into(), repo:"repo".into(), pr_id:7, comment_id:11,
@@ -164,6 +169,59 @@ fn comment_add_posts_top_level_only_and_reads_the_created_id_not_location() {
     fixture.raw("POST",&format!("{ROOT}/pullrequests/7/comments"),Matcher::Missing,"application/json",201,"{\"id\":19}",Some(comment_body()));
     fixture.response("GET",&format!("{ROOT}/pullrequests/7/comments/19"),Matcher::Missing,added());
     let out=fixture.run(add(true)); assert_eq!(out.exit_code,0,"{}",out.value); assert_eq!(out.value["data"]["comment_id"],19); assert_eq!(out.value["data"]["verified"],true); fixture.assert();
+}
+#[test]
+fn comment_add_without_inline_flags_sends_no_inline_field() {
+    let mut fixture=Fixture::new(); fixture.forbid_writes(); fixture.response("GET",&format!("{ROOT}/pullrequests/7"),Matcher::Missing,pr());
+    let out=fixture.run(add(false)); assert_eq!(out.exit_code,0,"{}",out.value);
+    assert_eq!(out.value["data"]["body"],comment_body()); assert!(out.value["data"]["body"].get("inline").is_none()); fixture.assert();
+}
+#[test]
+fn inline_comment_preview_shows_only_the_requested_anchor_without_writes() {
+    for (to,from,inline) in [(Some(12),None,json!({"path":"src/example.rs","to":12})),(None,Some(3),json!({"path":"src/example.rs","from":3}))] {
+        let mut fixture=Fixture::new(); fixture.forbid_writes(); fixture.response("GET",&format!("{ROOT}/pullrequests/7"),Matcher::Missing,pr());
+        let out=fixture.run(inline_add("src/example.rs",to,from,false)); assert_eq!(out.exit_code,0,"{}",out.value);
+        let mut body=comment_body(); body["inline"]=inline;
+        assert_eq!(out.value["data"]["mode"],"preview"); assert_eq!(out.value["data"]["write_attempted"],false);
+        assert_eq!(out.value["data"]["body"],body); fixture.assert();
+    }
+}
+#[test]
+fn inline_comment_posts_anchor_once_and_verifies_sent_anchor_fields_on_readback() {
+    let mut body=comment_body(); body["inline"]=json!({"path":"src/example.rs","to":12});
+    let mut after=added(); after["inline"]=json!({"path":"src/example.rs","to":12,"from":null,"outdated":false,"context_lines":""});
+    let mut fixture=Fixture::new(); fixture.response("GET",&format!("{ROOT}/pullrequests/7"),Matcher::Missing,pr());
+    fixture.raw("POST",&format!("{ROOT}/pullrequests/7/comments"),Matcher::Missing,"application/json",201,"{\"id\":19}",Some(body));
+    fixture.response("GET",&format!("{ROOT}/pullrequests/7/comments/19"),Matcher::Missing,after.clone());
+    let out=fixture.run(inline_add("src/example.rs",Some(12),None,true)); assert_eq!(out.exit_code,0,"{}",out.value);
+    assert_eq!(out.value["data"]["verified"],true); assert_eq!(out.value["data"]["after"],after); fixture.assert();
+}
+#[test]
+fn inline_comment_readback_with_wrong_or_missing_anchor_is_not_verified() {
+    let mut body=comment_body(); body["inline"]=json!({"path":"src/example.rs","from":3});
+    for inline in [Value::Null,json!({"path":"src/other.rs","to":null,"from":3}),json!({"path":"src/example.rs","to":null,"from":4}),json!({"path":"src/example.rs","to":3,"from":null}),json!({"path":"src/example.rs"})] {
+        let mut after=added(); after["inline"]=inline;
+        let mut fixture=Fixture::new(); fixture.response("GET",&format!("{ROOT}/pullrequests/7"),Matcher::Missing,pr());
+        fixture.raw("POST",&format!("{ROOT}/pullrequests/7/comments"),Matcher::Missing,"application/json",201,"{\"id\":19}",Some(body.clone()));
+        fixture.response("GET",&format!("{ROOT}/pullrequests/7/comments/19"),Matcher::Missing,after);
+        let out=fixture.run(inline_add("src/example.rs",None,Some(3),true)); assert_error(&out,4,"write_not_verified");
+        assert_eq!(out.value["data"]["verification_error"],"content_mismatch"); fixture.assert();
+    }
+}
+#[test]
+fn invalid_inline_anchors_fail_before_any_network() {
+    let mut invalids=vec![];
+    for (to,from) in [(Some(12),None),(None,Some(3)),(Some(12),Some(3))] {
+        let mut command=add(true); if let BitbucketCommand::Pr { command:PrCommand::Comment { command:CommentCommand::Add { to:t,from:f,.. } } }=&mut command { *t=to; *f=from; } invalids.push(command);
+    }
+    invalids.push(inline_add("src/example.rs",None,None,true));
+    for path in [""," \t","/src/example.rs","./src/example.rs"," src/example.rs","src/example.rs ","src\\example.rs","src/private-path\0.rs","src/private-path\n.rs"] { invalids.push(inline_add(path,Some(12),None,true)); }
+    invalids.push(inline_add("src/example.rs",Some(12),Some(3),true));
+    invalids.push(inline_add("src/example.rs",Some(0),None,true));
+    invalids.push(inline_add("src/example.rs",None,Some(0),true));
+    invalids.push(inline_add("src/example.rs",Some(12),Some(0),true));
+    let mut fixture=Fixture::new(); fixture.forbid_writes(); fixture.mocks.push(fixture.server.mock("GET",Matcher::Any).expect(0).create());
+    for command in invalids { assert_error(&fixture.run(command),2,"invalid_arguments"); } fixture.assert();
 }
 #[test]
 fn comment_edit_changes_content_only_and_retains_parent_inline_and_thread_metadata() {

@@ -548,6 +548,19 @@ mod tests {
     }
 
     #[test]
+    fn bitbucket_inline_comment_preview_shows_the_requested_anchor() {
+        let preview = display(&Outcome::success("bitbucket.pr.comment.add", json!({
+            "mode":"preview","method":"POST","workspace":"example-workspace","repo":"example-repo","pr_id":7,"comment_id":null,
+            "body":{"content":{"raw":"Example comment"},"inline":{"path":"src/example.rs","to":12}},
+            "write_attempted":false,"write_http_status":null,"write_error":null,"after":null,
+            "verification_http_status":null,"verification_error":null,"verified":false
+        })));
+        for expected in ["Preview only; no write attempted.", "Method: POST", "inline:", "path: src/example.rs", "to: 12", "Verified: false"] {
+            assert!(preview.contains(expected), "missing {expected}: {preview}");
+        }
+    }
+
+    #[test]
     fn generic_updates_do_not_confuse_observed_state_with_verified_writes() {
         let mut data = json!({
             "mode":"preview","method":"PUT","page_id":"100",
